@@ -63,6 +63,40 @@ from .settings import get_settings, get_supporters
 
 _LOGGER = logging.getLogger(__name__)
 
+# v0.9.37 - stable per-entry, per-kind notification tag/group so a new
+# Perioder push replaces the previous one of the same kind in the phone's
+# notification shade instead of stacking next to it forever. Confirmed
+# live 2026-08-29: with no `tag` at all (the state before this), every
+# daily reminder AND every escalation nag created a brand new, separate
+# notification - Alina kept *seeing* old "Čas na prášek" / "Stále
+# nepotvrzeno" notifications sitting in her shade well into the pack's
+# pause week (her period), even though `_async_check_contraception_notifications()`
+# in __init__.py had already correctly stopped sending anything new the
+# moment `pill_math.is_pill_day()` turned false for the day - it looked
+# exactly like "still getting reminded to take the pill during my period",
+# but nothing new was actually being sent, the old ones just never got
+# cleaned up. Fixed two ways: every send below now carries a stable tag
+# (`notification_tag()`) so the next one replaces instead of stacking, and
+# __init__.py explicitly clears the pill-reminder tag
+# (`async_clear_owner_notification()`) the moment a dose is confirmed taken
+# or the pack enters a pause day - self-healing even for notifications
+# already sent under the pre-fix code.
+NOTIFICATION_GROUP = "perioder"
+
+TAG_PILL_REMINDER = "pill_reminder"
+TAG_MISSED_DOSE = "missed_dose"
+TAG_RESTOCK = "restock"
+TAG_LOW_STOCK = "low_stock"
+TAG_PERIOD_HEADS_UP = "period_heads_up"
+TAG_PMS_WINDOW = "pms_window"
+TAG_FERTILITY_WINDOW = "fertility_window"
+
+
+def notification_tag(entry_id: str, kind: str) -> str:
+    """A stable per-(entry, kind) notification tag - see the module note above."""
+    return f"perioder_{kind}_{entry_id}"
+
+
 # v0.9.20 - how pushy the daily reminder/escalation should be, see
 # const.py's NOTIFICATION_INTENSITIES. Field names/values are the mobile_app
 # notify platform's own `data` payload, documented at
@@ -220,6 +254,31 @@ async def async_send_to_device(
     await hass.services.async_call("notify", service, payload, blocking=False)
 
 
+async def async_clear_notification(hass: HomeAssistant, device_id: str, tag: str) -> None:
+    """Dismiss a previously sent tagged notification on one device, if it's
+    still showing (v0.9.37).
+
+    Companion-app convention: sending `message: "clear_notification"` with
+    the same `tag` a notification was sent with removes it from the
+    phone's shade - see
+    https://companion.home-assistant.io/docs/notifications/notifications-basic/#clearing-a-notification.
+    A no-op if nothing with that tag is currently showing, so this is safe
+    to call unconditionally as a self-heal (e.g. every time a pause day is
+    reached), not just right after the matching send.
+    """
+    await async_send_to_device(hass, device_id, "", "clear_notification", data={"tag": tag})
+
+
+async def async_clear_owner_notification(hass: HomeAssistant, entry, tag: str) -> None:
+    """Dismiss a tagged notification on the cycle owner's own device, if one
+    is configured - same device lookup as `async_notify_owner()` below.
+    """
+    device_id = get_settings(entry).get(CONF_OWNER_NOTIFY_DEVICE)
+    if not device_id:
+        return
+    await async_clear_notification(hass, device_id, tag)
+
+
 async def async_notify_owner(
     hass: HomeAssistant, entry, title: str, message: str, *, data: dict[str, Any] | None = None
 ) -> None:
@@ -243,10 +302,18 @@ async def async_notify_supporters(
     title: str,
     general_message: str,
     detailed_message: str,
+    data: dict[str, Any] | None = None,
 ) -> None:
-    """Notify every supporter subscribed to `category`, at their own detail level."""
+    """Notify every supporter subscribed to `category`, at their own detail level.
+
+    `data` (v0.9.37) is passed through unchanged to every supporter this
+    reaches - normally just `{"tag": ..., "group": NOTIFICATION_GROUP}` so
+    repeat notices of the same kind replace each other instead of piling
+    up, same reasoning as the owner's reminder/escalation - see the module
+    note above.
+    """
     for supporter in get_supporters(entry):
         if category not in supporter.get("categories", []):
             continue
         message = detailed_message if supporter.get("detail_level") == DETAIL_DETAILED else general_message
-        await async_send_to_device(hass, supporter["device_id"], title, message)
+        await async_send_to_device(hass, supporter["device_id"], title, message, data=data)

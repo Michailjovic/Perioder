@@ -5,6 +5,32 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/); see `ANALYZA-A-ROADMAP.md`
 section 8 for what the pre-1.0.0 range means for this project specifically.
 
+## [0.9.37] - 2026-08-29
+
+### Fixed
+
+- Contraception reminder/escalation notifications (and every supporter
+  notice - missed dose, restock, low stock, period/PMS/fertility
+  heads-up) had no `tag`, so each one created a brand new, separate
+  notification on the phone instead of replacing the last one of the same
+  kind. Confirmed live 2026-08-29: this made it look like Alina kept
+  getting told to take the pill during her period, when in fact
+  `_async_check_contraception_notifications()` had already correctly
+  stopped sending anything new the moment the pack entered its pause
+  week (`pill_math.is_pill_day()` false) - the old "Čas na prášek" /
+  "Stále nepotvrzeno" notifications from the last active pill days just
+  never got cleared out of the notification shade. Fixed by giving every
+  notification a stable per-entry, per-kind `tag` (+ a shared `group`) via
+  `notifications.notification_tag()`, and by actively clearing the
+  pill-reminder tag (`notifications.async_clear_owner_notification()`) the
+  moment a dose is confirmed taken or the pack reaches a pause day - so
+  the fix self-heals notifications that piled up before this version, not
+  just new ones going forward. Also: tapping "Vzal(a) jsem" directly on
+  the notification now triggers an immediate reschedule (same as the
+  dashboard "Confirm pill taken" button already did), instead of leaving
+  the just-confirmed notification sitting there un-cleared until the next
+  scheduled check (up to 6h later).
+
 ## [0.9.36] - 2026-08-22
 
 ### Fixed

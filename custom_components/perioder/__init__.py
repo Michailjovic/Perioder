@@ -387,6 +387,14 @@ async def _async_handle_notification_action(hass: HomeAssistant, event: Event) -
         if data is None:
             return  # entry removed since the notification was sent
         await data.async_log_pill_taken(local_today())
+        # v0.9.37: mirror ConfirmPillTakenButton.async_press() - without
+        # this, tapping "Vzal(a) jsem" right on the notification logged the
+        # dose but left the notification engine waiting for the next
+        # scheduled wake (up to the 6h heartbeat) to notice, so the very
+        # notification just confirmed from could sit there un-cleared for
+        # hours instead of disappearing immediately.
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
         return
 
     if action.startswith(ACTION_POSTPONE_PILL_PREFIX):
@@ -623,6 +631,10 @@ async def _async_check_contraception_notifications(
             title="Perioder",
             general_message="Antikoncepční balení brzy dojde.",
             detailed_message=f"Antikoncepční balení brzy dojde - zbývá {days_left} dní aktivních tablet.",
+            data={
+                "tag": notifications.notification_tag(entry.entry_id, notifications.TAG_RESTOCK),
+                "group": notifications.NOTIFICATION_GROUP,
+            },
         )
         await data.async_mark_restock_notified(current_cycle_start)
         side_notes.append("odesláno upozornění na docházející balení")
@@ -637,11 +649,16 @@ async def _async_check_contraception_notifications(
         and data.pills_in_stock <= settings[CONF_LOW_STOCK_THRESHOLD]
         and not notif_state["low_stock_notified"]
     ):
+        low_stock_data = {
+            "tag": notifications.notification_tag(entry.entry_id, notifications.TAG_LOW_STOCK),
+            "group": notifications.NOTIFICATION_GROUP,
+        }
         await notifications.async_notify_owner(
             hass,
             entry,
             "💊 Dochází zásoba",
             f"Doma zbývá jen {data.pills_in_stock} tablet(y) antikoncepce - je čas dokoupit.",
+            data=low_stock_data,
         )
         await notifications.async_notify_supporters(
             hass,
@@ -650,6 +667,7 @@ async def _async_check_contraception_notifications(
             title="Perioder",
             general_message="Dochází zásoba antikoncepčních tablet doma.",
             detailed_message=f"Doma zbývá jen {data.pills_in_stock} tablet(y) antikoncepce.",
+            data=low_stock_data,
         )
         await data.async_mark_low_stock_notified()
         side_notes.append("odesláno upozornění na nízkou zásobu")
@@ -657,10 +675,19 @@ async def _async_check_contraception_notifications(
     prefix = (", ".join(side_notes) + "; ") if side_notes else ""
 
     # -- daily reminder / escalation / missed-dose alert -------------------
+    pill_reminder_tag = notifications.notification_tag(entry.entry_id, notifications.TAG_PILL_REMINDER)
     if not pm.is_pill_day(day, settings[CONF_PACK_SIZE]):
+        # v0.9.37: proactively clear any lingering "Čas na prášek" / "...
+        # nepotvrzeno" notification the moment a pause day is reached -
+        # self-heals notifications that piled up before this version (no
+        # tag meant no automatic replace) and covers any future edge case
+        # where a reminder somehow went out on the very last active day and
+        # was never dismissed. See notifications.py's module note.
+        await notifications.async_clear_owner_notification(hass, entry, pill_reminder_tag)
         return prefix + "dnes je pauza balení, není co připomínat"
     logged_today = contraception["pill_log"].get(today.isoformat())
     if logged_today is not None and logged_today["status"] == "taken":
+        await notifications.async_clear_owner_notification(hass, entry, pill_reminder_tag)
         return prefix + "dnešní dávka je už potvrzená jako vzatá"
     # A "missed" entry does NOT stop here - escalation keeps nagging the
     # owner (up to escalation_max_count) even after the day's status has
@@ -677,6 +704,8 @@ async def _async_check_contraception_notifications(
     pill_action_data = {
         **notifications.intensity_data(settings[CONF_NOTIFICATION_INTENSITY]),
         "actions": notifications.pill_actions(entry.entry_id),
+        "tag": pill_reminder_tag,
+        "group": notifications.NOTIFICATION_GROUP,
     }
 
     if notif_state["last_reminder_date"] != today.isoformat():
@@ -740,6 +769,10 @@ async def _async_check_contraception_notifications(
             title="Perioder",
             general_message="Vynechaná dávka antikoncepce.",
             detailed_message=f"Dnešní dávka antikoncepce nebyla potvrzena.{fertility_note}",
+            data={
+                "tag": notifications.notification_tag(entry.entry_id, notifications.TAG_MISSED_DOSE),
+                "group": notifications.NOTIFICATION_GROUP,
+            },
         )
         await data.async_mark_escalation_sent(now)
         return prefix + "dávka označena jako vynechaná, odeslána 1. eskalace"
@@ -830,6 +863,10 @@ async def _async_check_cycle_notifications(
             title="Perioder",
             general_message="Blíží se perioda.",
             detailed_message=f"Perioda se předpokládá za {days_left} dní ({next_start.strftime('%d.%m.')}).",
+            data={
+                "tag": notifications.notification_tag(entry.entry_id, notifications.TAG_PERIOD_HEADS_UP),
+                "group": notifications.NOTIFICATION_GROUP,
+            },
         )
         await data.async_mark_period_notified(next_start_key)
         sent.append("blížící se perioda")
@@ -849,6 +886,10 @@ async def _async_check_cycle_notifications(
                     f"Začíná PMS okno ({pms_days} dní před predikovanou periodou "
                     f"{next_start.strftime('%d.%m.')})."
                 ),
+                data={
+                    "tag": notifications.notification_tag(entry.entry_id, notifications.TAG_PMS_WINDOW),
+                    "group": notifications.NOTIFICATION_GROUP,
+                },
             )
             await data.async_mark_pms_notified(next_start_key)
             sent.append("start PMS okna")
@@ -863,6 +904,10 @@ async def _async_check_cycle_notifications(
             title="Perioder",
             general_message="Začíná plodné okno.",
             detailed_message=f"Začíná plodné okno (do {fertile_end.strftime('%d.%m.')}).",
+            data={
+                "tag": notifications.notification_tag(entry.entry_id, notifications.TAG_FERTILITY_WINDOW),
+                "group": notifications.NOTIFICATION_GROUP,
+            },
         )
         await data.async_mark_fertility_notified(fertility_key)
         sent.append("start plodného okna")
