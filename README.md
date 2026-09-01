@@ -175,6 +175,40 @@ only its decision logic has been verified standalone; please report if a
 notification doesn't arrive, or if the "Vzal(a) jsem"/"Odložit" buttons
 don't show up on your phone. See `CHANGELOG.md` and `ANALYZA-A-ROADMAP.md`.
 
+## Pack drift safety net (v0.9.38–v0.10.0)
+
+Added after a live incident (2026-08-31) where `pack_start_date` drifted
+six days from reality and the notification engine went silent for a week
+with nothing able to say so - see `perioder-pack-drift-incident.md` (project
+memory) and `ANALYZA-A-ROADMAP.md`'s M10 for the full writeup. New surface:
+
+- **Entities:** `sensor.*_attention` (open items needing your attention, on
+  the main device card - not diagnostic), `number.*_pill_number_today`
+  ("which tablet today" - re-anchors `pack_start_date` by counting, not by
+  remembering a date), `date.*_log_pill_for_date` (retroactive single-day
+  confirmation), `button.*_undo_pill_today`, `button.*_bought_pack`,
+  `switch.*_skip_current_pack` (this pack cycle only, self-clearing),
+  `switch.*_contraception_active`.
+- **Conversation, not silence:** once a pack overruns without a confirmed
+  period, or a new pack is due, the integration asks directly instead of
+  guessing or staying quiet - `[Začala dnes]`/`[Ještě ne]` and
+  `[Začala jsem]`/`[Ještě mám periodu]`/`[Nemám balení]`. A confirmed
+  "Začala jsem" every cycle is what makes the original drift structurally
+  unrepeatable, not just detectable.
+- **Catch-up prompt** when unconfirmed pill days pile up, a **drift
+  notification** (`[Posunout]`/`[Je to správně]`) when the pack model and a
+  confirmed period start disagree, and a **watchdog** for total silence
+  (including a pause that has run implausibly long).
+- **Admin repair services:** `perioder.set_pill_log_range`,
+  `perioder.export_pill_log`, `perioder.undo_pill_taken` - for straightening
+  out historical data, not day-to-day use.
+- `period_duration` is now learned from volunteered period start/end pairs
+  once enough samples exist, instead of staying fixed at the configured
+  setting forever.
+
+Not yet verified live against a real HA instance - see the "Not yet
+implemented"/testing caveats below, which apply here too.
+
 ## Optional automation blueprints
 
 Lighting scene during period/PMS, adding to a shopping list when the

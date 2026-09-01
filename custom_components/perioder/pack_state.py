@@ -68,6 +68,7 @@ class PackState:
     conversation: str = CONV_NONE
     blockers: list[Blocker] = field(default_factory=list)
     drift: DriftAssessment | None = None
+    watchdog_days_silent: int | None = None  # M8, v0.10.0 - see assess_watchdog()
 
     @property
     def reminder_suppressed(self) -> bool:
@@ -93,6 +94,8 @@ def evaluate(
     bleed_offset_days: int = 2,
     tolerance_days: int = 2,
     awaiting_restart: bool = False,
+    awaiting_restart_since: date | None = None,
+    watchdog_days: int = 3,
 ) -> PackState:
     """Single entry point deciding what the pack is doing right now.
 
@@ -107,6 +110,17 @@ def evaluate(
     `CONV_WAIT_RESTART` past that one day, for as many days as it takes,
     overriding whatever the raw day count would otherwise say. Cleared only
     by `PerioderData.async_start_new_pack()` - i.e. by "Začala jsem".
+
+    `awaiting_restart_since` (M8, v0.10.0) - the calendar date
+    `awaiting_restart` first became true this cycle (storage.py's
+    `ContraceptionState.awaiting_restart_since`), cleared alongside
+    `awaiting_restart` itself by `async_start_new_pack()`. This is what
+    finally makes the "long pause" blocker computable (increments A/B/C all
+    left it as a documented gap): `today - awaiting_restart_since` is a
+    real, monotonically-advancing elapsed-time measurement, unlike
+    `day_in_pack()`'s own count, which wraps at exactly `pack_size +
+    pause_days` by construction and can therefore never itself exceed
+    `pause_days` no matter how long the pause has actually run.
 
     Both the notification engine and sensor.*_attention call this so they
     can never disagree about the pack's state - see the module docstring.
@@ -237,19 +251,30 @@ def evaluate(
             )
         )
 
-    # -- long pause -------------------------------------------------------
-    # NOT computable from pack_start_date/day_in_pack alone: the model wraps
-    # to the next cycle exactly `pack_size + pause_days` days after
-    # pack_start_date REGARDLESS of whether a new pack was actually started
-    # (that is the whole open-loop problem this module exists to close) - so
-    # "day - pack_size" can never exceed pause_days no matter how long she
-    # has actually gone without restarting. Detecting a genuinely long pause
-    # needs the WAIT_RESTART conversation's own start timestamp
-    # (`wait_restart_notified_on`, storage.py) - i.e. how long that question
-    # has gone unanswered - which only exists once increment B's state
-    # machine is wired up. Left as a documented gap rather than a blocker
-    # that can never actually fire; revisit in increment B/PARAMETERS-AND-UI
-    # 2.2's "when the pause runs long" section.
+    # -- long pause (M8, v0.10.0 - closes the gap left open since increment A) --
+    # `awaiting_restart_since` is a real calendar date, not derived from
+    # day_in_pack()'s wrapping count, so this can actually exceed
+    # `pause_days` - see evaluate()'s docstring. PARAMETERS-AND-UI.md 2.2
+    # "when the pause runs long": a fact plus a pointer, nothing else - no
+    # day count, no "you should", no recommendation (boundary 2).
+    long_pause = (
+        awaiting_restart
+        and awaiting_restart_since is not None
+        and (today - awaiting_restart_since).days > pause_days + 2
+    )
+    if long_pause:
+        blockers.append(
+            Blocker(
+                id="long_pause",
+                severity=SEVERITY_INFO,
+                suppresses_reminder=False,
+                message=(
+                    f"Pauza je delší než obvyklých {pause_days} dní. Co v takovém "
+                    "případě dělat, je v příbalovém letáku."
+                ),
+                fix_hint="switch.*_skip_current_pack, nebo Začala jsem na dotaz o novém platíčku",
+            )
+        )
 
     # -- drift ------------------------------------------------------------
     drift = assess_drift(
@@ -276,6 +301,28 @@ def evaluate(
             )
         )
 
+    # -- watchdog (M8, v0.10.0) ---------------------------------------------
+    watchdog_days_silent = assess_watchdog(
+        pack_start_date=pack_start_date,
+        today=today,
+        pack_size=pack_size,
+        pause_days=pause_days,
+        pill_log=pill_log,
+        skipped=skipped,
+        watchdog_days=watchdog_days,
+        awaiting_restart_since=awaiting_restart_since,
+    )
+    if watchdog_days_silent is not None:
+        blockers.append(
+            Blocker(
+                id="watchdog_silence",
+                severity=SEVERITY_WARN,
+                suppresses_reminder=False,
+                message=f"Už {watchdog_days_silent} dní se nepotvrdil žádný prášek.",
+                fix_hint="Potvrdit tabletu, nebo zkontrolovat jestli notifikace fungují",
+            )
+        )
+
     return PackState(
         phase=phase,
         day=day,
@@ -286,6 +333,7 @@ def evaluate(
         conversation=conversation,
         blockers=blockers,
         drift=drift,
+        watchdog_days_silent=watchdog_days_silent,
     )
 
 
@@ -404,5 +452,72 @@ def assess_drift(
                 offset_days=0,
                 proposed_pack_start=None,
             )
+
+    return None
+
+
+def assess_watchdog(
+    *,
+    pack_start_date: date | None,
+    today: date,
+    pack_size: int,
+    pause_days: int,
+    pill_log: dict,
+    skipped: bool,
+    watchdog_days: int,
+    awaiting_restart_since: date | None,
+) -> int | None:
+    """The last line of defence against every cause at once, including
+    causes not foreseen here - NOTIFICATION-LOGIC-PLAN.md 6.4.
+
+    Returns the number of consecutive silent days (>= `watchdog_days`) if
+    the watchdog condition holds, else `None`. Silence here means NO
+    `pill_log` entry of any status - not just "missed", which the
+    escalation already writes at first crossing (see
+    `_unconfirmed_pill_days()` in `__init__.py` for that, separate,
+    concern) - so this only fires when something well beyond a single
+    unconfirmed dose has gone wrong (e.g. the whole notification pipeline
+    stopped, or the integration itself stopped ticking).
+
+    Two ways to qualify, deliberately including the pause:
+    - at least one of the `watchdog_days` most recent days was a modelled
+      pill day (the ordinary "the reminder/escalation pipeline went dark"
+      case), OR
+    - all of them were modelled pause days AND the pause has been running
+      longer than `pause_days + 2` per `awaiting_restart_since` (the
+      over-long-pause branch - NOTIFICATION-LOGIC-PLAN.md 6.4's note that a
+      plain "consecutive empty days" check on pill days alone would NOT
+      have caught the 2026-08-31 incident, because the empty pause days
+      were internally consistent with the model, not evidence against it).
+
+    `watchdog_days <= 0` disables the watchdog entirely (`DEFAULT_WATCHDOG_DAYS`
+    default 3). Deliberately does NOT take `notifications_paused`/`active`/
+    `drift_enabled` - the caller (`evaluate()`) only calls this while
+    already past those checks; kept as a free function so it stays
+    independently unit-testable (see tests/test_pack_state.py).
+    """
+    if pack_start_date is None or skipped or watchdog_days <= 0:
+        return None
+
+    n = 0
+    day = today
+    while pill_log.get(day.isoformat()) is None:
+        n += 1
+        day += timedelta(days=-1)
+        if n > 60:  # safety cap - never scan unboundedly far into the past
+            break
+    if n < watchdog_days:
+        return None
+
+    window_days = [today - timedelta(days=i) for i in range(watchdog_days)]
+    any_pill_day = any(
+        pm.is_pill_day(pm.day_in_pack(pack_start_date, d, pack_size, pause_days), pack_size)
+        for d in window_days
+    )
+    if any_pill_day:
+        return n
+
+    if awaiting_restart_since is not None and (today - awaiting_restart_since).days > pause_days + 2:
+        return n
 
     return None

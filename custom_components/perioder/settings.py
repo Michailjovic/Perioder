@@ -107,6 +107,27 @@ def get_supporters(entry: ConfigEntry) -> list[dict[str, Any]]:
     return entry.options.get("supporters", entry.data.get("supporters", []))
 
 
+def effective_period_duration(entry: ConfigEntry, data: "PerioderData") -> int:
+    """The period duration to actually use right now (M8, v0.10.0).
+
+    Learns from volunteered start/end pairs (`storage.py`'s
+    `async_set_last_period_end()`, which records one sample per pair) once
+    at least 3 samples exist - trusting one or two volunteered pairs as
+    "the" duration would swing wildly on the first slightly-unusual cycle.
+    Below that threshold, or with no samples at all, falls back to the
+    configured `CONF_PERIOD_DURATION` exactly as before this feature
+    existed. Rounds the mean of the most recent samples (capped to 6, see
+    `async_set_last_period_end()`) to the nearest whole day - every caller
+    here already expects an int day count (`cycle_math.phase()`,
+    `is_period_active()`, the calendar's block width).
+    """
+    settings = get_settings(entry)
+    samples = data.data.get("period_duration_samples", []) if data.data else []
+    if len(samples) < 3:
+        return settings[CONF_PERIOD_DURATION]
+    return round(sum(samples) / len(samples))
+
+
 def effective_cycle_length(entry: ConfigEntry, data: "PerioderData") -> int:
     """The cycle length to actually use right now (M8, A4).
 

@@ -55,6 +55,12 @@ class ContraceptionState(TypedDict):
     # written by the ordinary daily confirm button/actions, which aren't
     # this control).
     last_logged_for_date: str | None
+    # M8, v0.10.0 - the calendar date `awaiting_restart` FIRST became true
+    # this cycle (never re-stamped while it stays true) - what finally
+    # makes the "long pause" blocker/watchdog's over-long-pause branch
+    # computable (pack_state.py's evaluate()/assess_watchdog() docstrings).
+    # Cleared alongside `awaiting_restart` by `async_start_new_pack()`.
+    awaiting_restart_since: str | None
 
 
 class NotificationState(TypedDict):
@@ -118,6 +124,11 @@ class PerioderStorageData(TypedDict):
     symptom_log: list[dict[str, str]]  # full history: [{"symptom", "logged_at"}]
     notifications: NotificationState
     pills_in_stock: int  # physical tablets at home right now (v0.8.0)
+    # M8, v0.10.0 - rolling window of observed period durations (days,
+    # inclusive of both ends), one sample per volunteered start/end pair -
+    # see `async_set_last_period_end()`'s docstring and
+    # `settings.effective_period_duration()`.
+    period_duration_samples: list[int]
 
 
 def _default_contraception() -> ContraceptionState:
@@ -128,6 +139,7 @@ def _default_contraception() -> ContraceptionState:
         "skip_pack_for": None,
         "awaiting_restart": False,
         "last_logged_for_date": None,
+        "awaiting_restart_since": None,
     }
 
 
@@ -169,6 +181,7 @@ def _default_data() -> PerioderStorageData:
         "symptom_log": [],
         "notifications": _default_notifications(),
         "pills_in_stock": 0,
+        "period_duration_samples": [],
     }
 
 
@@ -319,9 +332,24 @@ class PerioderData:
         period - the last day bleeding was actually present, inclusive.
         Lets the calendar show the real span instead of just the
         `period_duration` estimate for that one cycle (v0.9.0).
+
+        M8, v0.10.0: when a `last_period_start` is also known and doesn't
+        postdate this end, records one `period_duration_samples` observation
+        (inclusive day count) - see `settings.effective_period_duration()`
+        for how these get turned into a learned duration. Capped to the
+        most recent 6 samples (a handful of recent cycles, not a lifetime
+        average that never adapts to a real change).
         """
         if self.data:
             self.data["last_period_end"] = value.isoformat()
+            last_start_raw = self.data.get("last_period_start")
+            if last_start_raw:
+                last_start = date.fromisoformat(last_start_raw)
+                if last_start <= value:
+                    duration = (value - last_start).days + 1
+                    samples = self.data.setdefault("period_duration_samples", [])
+                    samples.append(duration)
+                    del samples[:-6]
             await self.async_save()
 
     @property
@@ -345,22 +373,37 @@ class PerioderData:
             await self.async_save()
 
     async def async_start_new_pack(self, start_date: date) -> None:
-        """Also clears `awaiting_restart` (M8, v0.9.39) - a new pack starting
-        is exactly the event that question exists to catch, so a fresh
-        WAIT_RESTART must be free to fire again next cycle rather than
-        staying permanently "already asked".
+        """Also clears `awaiting_restart`/`awaiting_restart_since` (M8,
+        v0.9.39/v0.10.0) - a new pack starting is exactly the event that
+        question exists to catch, so a fresh WAIT_RESTART must be free to
+        fire again next cycle rather than staying permanently "already
+        asked".
         """
         if not self.data:
             return
         self.data["contraception"]["pack_start_date"] = start_date.isoformat()
         self.data["contraception"]["active"] = True
         self.data["contraception"]["awaiting_restart"] = False
+        self.data["contraception"]["awaiting_restart_since"] = None
         await self.async_save()
 
-    async def async_set_awaiting_restart(self, value: bool) -> None:
-        if self.data:
-            self.data["contraception"]["awaiting_restart"] = value
-            await self.async_save()
+    async def async_set_awaiting_restart(self, value: bool, *, since: date | None = None) -> None:
+        """`since` (M8, v0.10.0) - pass the date `awaiting_restart` is
+        FIRST becoming true (only meaningful when `value=True`); ignored
+        when it was already true, so the timestamp never gets bumped
+        forward on a later call that just re-confirms the same open
+        question - see `ContraceptionState.awaiting_restart_since`.
+        """
+        if not self.data:
+            return
+        contraception = self.data["contraception"]
+        already_true = contraception.get("awaiting_restart", False)
+        contraception["awaiting_restart"] = value
+        if value and not already_true and since is not None:
+            contraception["awaiting_restart_since"] = since.isoformat()
+        elif not value:
+            contraception["awaiting_restart_since"] = None
+        await self.async_save()
 
     async def async_set_skip_pack_for(self, cycle_key: str | None) -> None:
         """`switch.*_skip_current_pack` (M8 phase C, NOTIFICATION-LOGIC-PLAN.md
@@ -644,6 +687,35 @@ class PerioderData:
         """
         if self.data:
             self.data["notifications"]["catchup_notified_for"] = newest_unconfirmed_date
+            await self.async_save()
+
+    async def async_mark_drift_notified(self, cycle_start_date: str) -> None:
+        """M8 phase D (v0.10.0, NOTIFICATION-LOGIC-PLAN.md 6.6 rule 4) -
+        dedup-keyed to the model's own current cycle start, same
+        `current_pack_start()` pattern as every other per-cycle dedup here.
+        """
+        if self.data:
+            self.data["notifications"]["drift_notified_for"] = cycle_start_date
+            await self.async_save()
+
+    async def async_set_drift_dismissed_for(self, cycle_start_date: str) -> None:
+        """"Je to správně" (M8 phase D) - `pack_state.assess_drift()` won't
+        propose anything again for this cycle once dismissed (see its
+        `drift_dismissed_for` parameter); a genuinely new signal next cycle
+        is a different `cycle_start_date` key, so it isn't silenced forever.
+        """
+        if self.data:
+            self.data["notifications"]["drift_dismissed_for"] = cycle_start_date
+            await self.async_save()
+
+    async def async_mark_watchdog_notified(self, log_date: date) -> None:
+        """M8 phase D (v0.10.0, NOTIFICATION-LOGIC-PLAN.md 6.4) - "fires at
+        most once per `watchdog_days` window": the caller in __init__.py
+        checks this date is at least `watchdog_days` old before firing
+        again, rather than a plain "already asked today" dedup.
+        """
+        if self.data:
+            self.data["notifications"]["watchdog_notified_on"] = log_date.isoformat()
             await self.async_save()
 
     async def async_mark_notify_result(self, success: bool) -> None:

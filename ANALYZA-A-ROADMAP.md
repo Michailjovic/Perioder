@@ -219,6 +219,52 @@ Requested live, right after M8 — extends section 2.1.
 - [x] Reset of `last_period_end` on the next `log_period_start` (a per-cycle fact, same logic as `pms_override` from M7)
 - [ ] **Not done:** live verification in a real HA calendar view — so far only a standalone simulation of the date arithmetic (`_period_and_fertile_blocks`)
 
+### M10 — Pack Drift Safety Net (v0.9.38–v0.10.0)
+
+Triggered by a live incident (2026-08-31): `pack_start_date` drifted six
+days from reality and the notification engine went silent for a week
+without anything able to say so, because the pack model is open-loop -
+nothing ever read `pill_log`/`last_period_start` back to question it. Full
+incident writeup, design docs (`IMPLEMENTATION-BRIEF.md`,
+`PARAMETERS-AND-UI.md`, `NOTIFICATION-LOGIC-PLAN.md`) and status live in
+project memory (`perioder-pack-drift-incident.md`) pending a permanent home
+in this document once verified live.
+
+- [x] **Increment A (v0.9.38)** — visibility only, no behaviour change. New
+  pure module `pack_state.py` (`evaluate()`/`assess_drift()`, fully unit
+  tested, the 2026-08-31 incident as a permanent regression test).
+  `sensor.*_attention`, richer `pack_days_remaining` attributes, a fuller
+  debug trace, `settings.effective_cycle_length()`.
+- [x] **Increment B (v0.9.39)** — the engine re-anchors itself instead of
+  drifting. `ask_period`/`wait_restart` conversation
+  (`PARAMETERS-AND-UI.md` 2.2) re-derives `pack_start_date` from a confirmed
+  act every cycle instead of a modulo running off a date entered once,
+  months ago - the structural fix, not just a nicer notification. A silent
+  `assumed` period-start estimate when unanswered, never allowed to
+  validate the drift check that would catch it being wrong.
+- [x] **Increment C (v0.9.40)** — correction and repair tooling:
+  `number.*_pill_number_today` (ask which tablet, not which date - the
+  exact mistake that caused the incident), retroactive single-day logging,
+  undo, a "bought a pack" shortcut, `switch.*_skip_current_pack` /
+  `switch.*_contraception_active`, a catch-up prompt for accumulated
+  unconfirmed days, and three admin repair services
+  (`set_pill_log_range`/`export_pill_log`/`undo_pill_taken`) for the
+  August 2026 historical mess specifically.
+- [x] **Increment D (v0.10.0)** — the safety net itself: a drift
+  notification (`[Posunout]`/`[Je to správně]`, re-assessed fresh before
+  applying so a stale shift is never applied), a watchdog covering total
+  silence including the over-long-pause branch a plain "days since last
+  confirmation" check would have missed on the actual incident, the
+  "long pause" blocker (deferred since Increment A - needed a real elapsed-
+  time anchor, `awaiting_restart_since`, rather than `day_in_pack()`'s own
+  wrapping count), and `period_duration` learned from volunteered
+  start/end pairs (`settings.effective_period_duration()`, at least 3
+  samples before it's trusted over the configured default).
+- [ ] **Not done:** live verification against the real HA instance and
+  Alina's actual usage, and the live-instance manual fix
+  (`RUNBOOK-alina-2026-09-01.md`) setting the real `pack_start_date` -
+  independent of the code itself.
+
 ### v2.0.0 — Future Extensions (outside the current scope)
 - [ ] Custom Lovelace card (JS) — a purpose-built gauge/visualization instead of standard cards
 - [ ] Decision: bundle it into the integration's repository, or release it as a separate HACS frontend "plugin"

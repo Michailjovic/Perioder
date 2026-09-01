@@ -50,9 +50,11 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.util import slugify
 
 from .const import (
+    ACTION_APPLY_DRIFT_PREFIX,
     ACTION_CATCHUP_ALL_MISSED_PREFIX,
     ACTION_CATCHUP_ALL_TAKEN_PREFIX,
     ACTION_CONFIRM_PILL_LATE_PREFIX,
+    ACTION_DISMISS_DRIFT_PREFIX,
     ACTION_CONFIRM_PILL_PREFIX,
     ACTION_NO_PILLS_PREFIX,
     ACTION_PACK_STARTED_PREFIX,
@@ -61,6 +63,9 @@ from .const import (
     ACTION_POSTPONE_PILL_PREFIX,
     ACTION_STILL_PERIOD_PREFIX,
     ACTION_STOCK_OK_PREFIX,
+    ACTION_WATCHDOG_ISSUE_PREFIX,
+    ACTION_WATCHDOG_SKIP_PREFIX,
+    ACTION_WATCHDOG_STILL_TAKING_PREFIX,
     CONF_OWNER_NOTIFY_DEVICE,
     DETAIL_DETAILED,
     INTENSITY_CRITICAL,
@@ -112,6 +117,11 @@ TAG_STOCK_CHECK = "stock_check"
 # alongside it.
 TAG_CATCHUP = "catchup"
 TAG_SKIP_ENDED = "skip_ended"
+# M8 phase D (v0.10.0) - own tags, same reasoning: neither shares the "one
+# open question" ASK_PERIOD/WAIT_RESTART slot, and both can legitimately
+# fire alongside it or each other.
+TAG_DRIFT = "drift"
+TAG_WATCHDOG = "watchdog"
 
 
 def notification_tag(entry_id: str, kind: str) -> str:
@@ -244,6 +254,28 @@ def catchup_actions(entry_id: str) -> list[dict[str, str]]:
     return [
         {"action": f"{ACTION_CATCHUP_ALL_TAKEN_PREFIX}{entry_id}", "title": "Ano, všechny"},
         {"action": f"{ACTION_CATCHUP_ALL_MISSED_PREFIX}{entry_id}", "title": "Ne, žádný"},
+    ]
+
+
+def drift_actions(entry_id: str, proposed_date: str) -> list[dict[str, str]]:
+    """M8 phase D (v0.10.0, NOTIFICATION-LOGIC-PLAN.md 6.6 rule 4). The
+    apply action encodes the proposed date in the action id itself
+    (`PERIODER_APPLY_DRIFT_{iso_date}_{entry_id}`) so the handler in
+    __init__.py can re-run `assess_drift()` before applying it - the
+    notification may be days old by the time it's tapped.
+    """
+    return [
+        {"action": f"{ACTION_APPLY_DRIFT_PREFIX}{proposed_date}_{entry_id}", "title": "Posunout"},
+        {"action": f"{ACTION_DISMISS_DRIFT_PREFIX}{entry_id}", "title": "Je to správně"},
+    ]
+
+
+def watchdog_actions(entry_id: str) -> list[dict[str, str]]:
+    """M8 phase D (v0.10.0, NOTIFICATION-LOGIC-PLAN.md 6.4)."""
+    return [
+        {"action": f"{ACTION_WATCHDOG_STILL_TAKING_PREFIX}{entry_id}", "title": "Beru dál"},
+        {"action": f"{ACTION_WATCHDOG_SKIP_PREFIX}{entry_id}", "title": "Neberu toto balení"},
+        {"action": f"{ACTION_WATCHDOG_ISSUE_PREFIX}{entry_id}", "title": "Něco nesedí"},
     ]
 
 

@@ -20,7 +20,7 @@ from homeassistant.util import slugify
 
 from . import cycle_math as cm
 from .const import CONTRACEPTION_TAKEN, DOMAIN
-from .settings import effective_cycle_length, get_settings
+from .settings import effective_cycle_length, effective_period_duration, get_settings
 from .storage import PerioderData
 from .time_util import local_today
 
@@ -78,9 +78,8 @@ class PeriodActiveBinarySensor(_PerioderBinarySensorBase):
         last_start = self._last_start
         if last_start is None:
             return None
-        settings = get_settings(self._entry)
         day = cm.cycle_day(last_start, local_today())
-        return cm.is_period_active(day, settings["period_duration"])
+        return cm.is_period_active(day, effective_period_duration(self._entry, self._data))
 
 
 class PmsActiveBinarySensor(_PerioderBinarySensorBase):

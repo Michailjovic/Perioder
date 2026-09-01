@@ -24,8 +24,8 @@ from typing import Any
 from . import cycle_math as cm
 from . import pack_state as ps
 from . import pill_math as pm
-from .const import CONF_BLEED_OFFSET_DAYS, CONF_DRIFT_DETECTION_ENABLED, DOMAIN, SYMPTOMS
-from .settings import effective_cycle_length, get_settings, get_supporters
+from .const import CONF_BLEED_OFFSET_DAYS, CONF_DRIFT_DETECTION_ENABLED, CONF_WATCHDOG_DAYS, DOMAIN, SYMPTOMS
+from .settings import effective_cycle_length, effective_period_duration, get_settings, get_supporters
 from .storage import PerioderData
 from .time_util import local_now, local_today
 
@@ -78,6 +78,12 @@ def _evaluate_pack_state(entry: ConfigEntry, data: PerioderData) -> ps.PackState
         drift_enabled=settings[CONF_DRIFT_DETECTION_ENABLED],
         bleed_offset_days=settings[CONF_BLEED_OFFSET_DAYS],
         awaiting_restart=contraception.get("awaiting_restart", False),
+        awaiting_restart_since=(
+            date.fromisoformat(contraception["awaiting_restart_since"])
+            if contraception.get("awaiting_restart_since")
+            else None
+        ),
+        watchdog_days=settings[CONF_WATCHDOG_DAYS],
     )
 
 
@@ -146,9 +152,10 @@ class PhaseSensor(_PerioderSensorBase):
         last_start = self._last_start
         if last_start is None:
             return None
-        settings = get_settings(self._entry)
         day = cm.cycle_day(last_start, local_today())
-        return cm.phase(day, effective_cycle_length(self._entry, self._data), settings["period_duration"])
+        return cm.phase(
+            day, effective_cycle_length(self._entry, self._data), effective_period_duration(self._entry, self._data)
+        )
 
 
 class FertilitySensor(_PerioderSensorBase):

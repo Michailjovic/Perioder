@@ -281,3 +281,134 @@ def test_no_blocker_other_than_the_three_user_initiated_suppresses_reminder() ->
                     f"unexpected suppressing blocker '{blocker.id}' - "
                     "silence must only ever come from an explicit user switch"
                 )
+
+
+def test_long_pause_blocker_fires_once_awaiting_restart_runs_past_grace() -> None:
+    """M8, v0.10.0 - closes the gap left open since increment A:
+    `awaiting_restart_since` is a real elapsed-time measurement, unlike
+    day_in_pack()'s own wrapping count, so this CAN exceed pause_days+2.
+    """
+    since = date(2026, 7, 1) + __import__("datetime").timedelta(days=PACK_SIZE + PAUSE_DAYS)
+    today = since + __import__("datetime").timedelta(days=PAUSE_DAYS + 3)
+    state = ps.evaluate(
+        **_base_kwargs(today=today, awaiting_restart=True, awaiting_restart_since=since)
+    )
+    ids = {b.id for b in state.blockers}
+    assert "long_pause" in ids
+    # never suppresses the reminder - silence is what caused the incident
+    long_pause_blocker = next(b for b in state.blockers if b.id == "long_pause")
+    assert long_pause_blocker.suppresses_reminder is False
+
+
+def test_long_pause_blocker_absent_just_after_awaiting_restart_starts() -> None:
+    today = date(2026, 7, 1) + __import__("datetime").timedelta(days=PACK_SIZE + PAUSE_DAYS + 1)
+    since = date(2026, 7, 1) + __import__("datetime").timedelta(days=PACK_SIZE + PAUSE_DAYS)
+    state = ps.evaluate(
+        **_base_kwargs(today=today, awaiting_restart=True, awaiting_restart_since=since)
+    )
+    assert "long_pause" not in {b.id for b in state.blockers}
+
+
+def test_assess_watchdog_none_when_pill_log_active() -> None:
+    today = date(2026, 7, 10)
+    pill_log = {(today - __import__("datetime").timedelta(days=1)).isoformat(): {"status": "missed"}}
+    assert (
+        ps.assess_watchdog(
+            pack_start_date=date(2026, 7, 1),
+            today=today,
+            pack_size=PACK_SIZE,
+            pause_days=PAUSE_DAYS,
+            pill_log=pill_log,
+            skipped=False,
+            watchdog_days=3,
+            awaiting_restart_since=None,
+        )
+        is None
+    )
+
+
+def test_assess_watchdog_fires_on_silent_pill_days() -> None:
+    today = date(2026, 7, 10)
+    n = ps.assess_watchdog(
+        pack_start_date=date(2026, 7, 1),
+        today=today,
+        pack_size=PACK_SIZE,
+        pause_days=PAUSE_DAYS,
+        pill_log={},
+        skipped=False,
+        watchdog_days=3,
+        awaiting_restart_since=None,
+    )
+    assert n is not None and n >= 3
+
+
+def test_assess_watchdog_silent_pause_days_alone_do_not_fire_without_long_pause() -> None:
+    """The August incident's exact shape: a silent pause that is internally
+    consistent with the model must NOT trip the watchdog by itself - only
+    the over-long-pause branch (awaiting_restart_since) may.
+    """
+    pack_start = date(2026, 7, 1)
+    today = pack_start + __import__("datetime").timedelta(days=PACK_SIZE + 3)  # 3rd pause day, no restart yet
+    assert (
+        ps.assess_watchdog(
+            pack_start_date=pack_start,
+            today=today,
+            pack_size=PACK_SIZE,
+            pause_days=PAUSE_DAYS,
+            pill_log={},
+            skipped=False,
+            watchdog_days=3,
+            awaiting_restart_since=None,
+        )
+        is None
+    )
+
+
+def test_assess_watchdog_fires_on_over_long_pause() -> None:
+    pack_start = date(2026, 7, 1)
+    total = PACK_SIZE + PAUSE_DAYS
+    today = pack_start + __import__("datetime").timedelta(days=total + 5)
+    since = pack_start + __import__("datetime").timedelta(days=total - 1)
+    n = ps.assess_watchdog(
+        pack_start_date=pack_start,
+        today=today,
+        pack_size=PACK_SIZE,
+        pause_days=PAUSE_DAYS,
+        pill_log={},
+        skipped=False,
+        watchdog_days=3,
+        awaiting_restart_since=since,
+    )
+    assert n is not None
+
+
+def test_assess_watchdog_disabled_when_zero() -> None:
+    assert (
+        ps.assess_watchdog(
+            pack_start_date=date(2026, 7, 1),
+            today=date(2026, 7, 10),
+            pack_size=PACK_SIZE,
+            pause_days=PAUSE_DAYS,
+            pill_log={},
+            skipped=False,
+            watchdog_days=0,
+            awaiting_restart_since=None,
+        )
+        is None
+    )
+
+
+def test_assess_watchdog_silent_while_skipped_does_not_fire() -> None:
+    assert (
+        ps.assess_watchdog(
+            pack_start_date=date(2026, 7, 1),
+            today=date(2026, 7, 10),
+            pack_size=PACK_SIZE,
+            pause_days=PAUSE_DAYS,
+            pill_log={},
+            skipped=True,
+            watchdog_days=3,
+            awaiting_restart_since=None,
+        )
+        is None
+    )

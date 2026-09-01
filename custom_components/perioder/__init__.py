@@ -97,10 +97,12 @@ from . import pack_state
 from . import pill_math as pm
 from .frontend import JSModuleRegistration
 from .const import (
+    ACTION_APPLY_DRIFT_PREFIX,
     ACTION_CATCHUP_ALL_MISSED_PREFIX,
     ACTION_CATCHUP_ALL_TAKEN_PREFIX,
     ACTION_CONFIRM_PILL_LATE_PREFIX,
     ACTION_CONFIRM_PILL_PREFIX,
+    ACTION_DISMISS_DRIFT_PREFIX,
     ACTION_NO_PILLS_PREFIX,
     ACTION_PACK_STARTED_PREFIX,
     ACTION_PERIOD_NOT_YET_PREFIX,
@@ -108,6 +110,9 @@ from .const import (
     ACTION_POSTPONE_PILL_PREFIX,
     ACTION_STILL_PERIOD_PREFIX,
     ACTION_STOCK_OK_PREFIX,
+    ACTION_WATCHDOG_ISSUE_PREFIX,
+    ACTION_WATCHDOG_SKIP_PREFIX,
+    ACTION_WATCHDOG_STILL_TAKING_PREFIX,
     CATEGORY_CONTRACEPTION_RESTOCK,
     CATEGORY_FERTILITY,
     CATEGORY_MISSED_DOSE,
@@ -139,6 +144,7 @@ from .const import (
     DOMAIN,
     EVENT_MOBILE_APP_NOTIFICATION_ACTION,
     FERTILITY_FERTILE,
+    GOAL_AVOID,
     GOALS,
     NOTIFICATION_INTENSITIES,
     REGIMEN_TYPES,
@@ -409,7 +415,15 @@ async def _async_handle_notification_action(hass: HomeAssistant, event: Event) -
     """
     action = event.data.get("action") or ""
 
-    if action.startswith(ACTION_CONFIRM_PILL_PREFIX):
+    if action.startswith(ACTION_CONFIRM_PILL_PREFIX) and not action.startswith(ACTION_CONFIRM_PILL_LATE_PREFIX):
+        # The `and not ...LATE_...` guard matters: ACTION_CONFIRM_PILL_PREFIX
+        # ("PERIODER_CONFIRM_PILL_") is a literal string-prefix of
+        # ACTION_CONFIRM_PILL_LATE_PREFIX ("PERIODER_CONFIRM_PILL_LATE_"),
+        # so a plain `.startswith()` here would have silently swallowed
+        # every "Vzala jsem, jen nepotvrdila" tap (S1, added in v0.9.39) -
+        # it would have matched this branch first, parsed "LATE_<entry_id>"
+        # as the entry_id, found nothing in hass.data, and returned with no
+        # effect. Found on review while implementing increment D.
         entry_id = action[len(ACTION_CONFIRM_PILL_PREFIX):]
         data = hass.data.get(DOMAIN, {}).get(entry_id)
         if data is None:
@@ -578,6 +592,147 @@ async def _async_handle_notification_action(hass: HomeAssistant, event: Event) -
             await data.async_request_reschedule()
         return
 
+    if action.startswith(ACTION_APPLY_DRIFT_PREFIX):
+        # M8 phase D (v0.10.0) - "re-run assess_drift() before applying,
+        # since the notification may be days old" (IMPLEMENTATION-BRIEF.md
+        # increment D). If the re-assessment no longer proposes exactly the
+        # date encoded in the action, do nothing rather than apply a stale
+        # shift - landmine-adjacent territory, same care as D2's own
+        # normalisation.
+        remainder = action[len(ACTION_APPLY_DRIFT_PREFIX):]
+        proposed_date_str, _, entry_id = remainder.partition("_")
+        data = hass.data.get(DOMAIN, {}).get(entry_id)
+        entry = hass.config_entries.async_get_entry(entry_id)
+        if data is None or entry is None:
+            return
+        settings = get_settings(entry)
+        contraception = data.contraception
+        pack_start_raw = contraception.get("pack_start_date")
+        drift_tag = notifications.notification_tag(entry_id, notifications.TAG_DRIFT)
+        if pack_start_raw is None:
+            await notifications.async_clear_owner_notification(hass, entry, drift_tag)
+            return
+        fresh = pack_state.assess_drift(
+            pack_start_date=dt_date.fromisoformat(pack_start_raw),
+            today=local_today(),
+            pack_size=settings[CONF_PACK_SIZE],
+            pause_days=settings[CONF_PAUSE_DAYS],
+            pill_log=contraception["pill_log"],
+            last_period_start=data.last_period_start,
+            active=contraception["active"],
+            bleed_offset_days=settings[CONF_BLEED_OFFSET_DAYS],
+            drift_enabled=settings[CONF_DRIFT_DETECTION_ENABLED],
+            drift_dismissed_for=data.notifications.get("drift_dismissed_for"),
+        )
+        if (
+            fresh is not None
+            and fresh.proposed_pack_start is not None
+            and fresh.proposed_pack_start.isoformat() == proposed_date_str
+        ):
+            await data.async_start_new_pack(fresh.proposed_pack_start)
+        else:
+            _LOGGER.info(
+                "Perioder: drift apply for '%s' skipped - re-assessment no longer proposes %s",
+                entry.title,
+                proposed_date_str,
+            )
+        await notifications.async_clear_owner_notification(hass, entry, drift_tag)
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
+        return
+
+    if action.startswith(ACTION_DISMISS_DRIFT_PREFIX):
+        entry_id = action[len(ACTION_DISMISS_DRIFT_PREFIX):]
+        data = hass.data.get(DOMAIN, {}).get(entry_id)
+        entry = hass.config_entries.async_get_entry(entry_id)
+        if data is None or entry is None:
+            return
+        settings = get_settings(entry)
+        contraception = data.contraception
+        pack_start_raw = contraception.get("pack_start_date")
+        if pack_start_raw is not None:
+            cycle_key = pm.current_pack_start(
+                dt_date.fromisoformat(pack_start_raw),
+                local_today(),
+                settings[CONF_PACK_SIZE],
+                settings[CONF_PAUSE_DAYS],
+            ).isoformat()
+            await data.async_set_drift_dismissed_for(cycle_key)
+        await notifications.async_clear_owner_notification(
+            hass, entry, notifications.notification_tag(entry_id, notifications.TAG_DRIFT)
+        )
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
+        return
+
+    if action.startswith(ACTION_WATCHDOG_STILL_TAKING_PREFIX):
+        entry_id = action[len(ACTION_WATCHDOG_STILL_TAKING_PREFIX):]
+        data = hass.data.get(DOMAIN, {}).get(entry_id)
+        entry = hass.config_entries.async_get_entry(entry_id)
+        if data is None or entry is None:
+            return
+        # No data change - `watchdog_notified_on` already suppresses a
+        # re-fire until watchdog_days pass again (see the call site).
+        await notifications.async_clear_owner_notification(
+            hass, entry, notifications.notification_tag(entry_id, notifications.TAG_WATCHDOG)
+        )
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
+        return
+
+    if action.startswith(ACTION_WATCHDOG_SKIP_PREFIX):
+        entry_id = action[len(ACTION_WATCHDOG_SKIP_PREFIX):]
+        data = hass.data.get(DOMAIN, {}).get(entry_id)
+        entry = hass.config_entries.async_get_entry(entry_id)
+        if data is None or entry is None:
+            return
+        settings = get_settings(entry)
+        contraception = data.contraception
+        pack_start_raw = contraception.get("pack_start_date")
+        if pack_start_raw is not None:
+            cycle_key = pm.current_pack_start(
+                dt_date.fromisoformat(pack_start_raw),
+                local_today(),
+                settings[CONF_PACK_SIZE],
+                settings[CONF_PAUSE_DAYS],
+            ).isoformat()
+            await data.async_set_skip_pack_for(cycle_key)
+        await notifications.async_clear_owner_notification(
+            hass, entry, notifications.notification_tag(entry_id, notifications.TAG_WATCHDOG)
+        )
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
+        return
+
+    if action.startswith(ACTION_WATCHDOG_ISSUE_PREFIX):
+        entry_id = action[len(ACTION_WATCHDOG_ISSUE_PREFIX):]
+        data = hass.data.get(DOMAIN, {}).get(entry_id)
+        entry = hass.config_entries.async_get_entry(entry_id)
+        if data is None or entry is None:
+            return
+        # "Něco nesedí" - no automatic action is safe to guess here; raise
+        # an admin-facing persistent_notification so Michael looks, rather
+        # than the integration silently picking one of skip/still-taking on
+        # her behalf.
+        await hass.services.async_call(
+            "persistent_notification",
+            "create",
+            {
+                "title": f"Perioder – {entry.title}: watchdog",
+                "message": (
+                    "Odpověděla \"Něco nesedí\" na kontrolu ticha - zkontroluj stav "
+                    "ručně (pack_start_date, pill_log, skip switch)."
+                ),
+                "notification_id": f"perioder_watchdog_issue_{entry_id}",
+            },
+        )
+        await notifications.async_clear_owner_notification(
+            hass, entry, notifications.notification_tag(entry_id, notifications.TAG_WATCHDOG)
+        )
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
+        return
+
 
 def _next_local_midnight(now: datetime) -> datetime:
     """The start of the next local day - the plain cycle sensors (cycle_day,
@@ -675,6 +830,12 @@ def _compute_next_check_at(entry: ConfigEntry, data: PerioderData) -> tuple[date
             drift_enabled=settings[CONF_DRIFT_DETECTION_ENABLED],
             bleed_offset_days=settings[CONF_BLEED_OFFSET_DAYS],
             awaiting_restart=contraception.get("awaiting_restart", False),
+            awaiting_restart_since=(
+                dt_date.fromisoformat(contraception["awaiting_restart_since"])
+                if contraception.get("awaiting_restart_since")
+                else None
+            ),
+            watchdog_days=settings[CONF_WATCHDOG_DAYS],
         )
 
         if not state.reminder_suppressed:
@@ -872,12 +1033,19 @@ def _pack_state_debug_suffix(entry: ConfigEntry, data: PerioderData) -> str:
         drift_enabled=settings[CONF_DRIFT_DETECTION_ENABLED],
         bleed_offset_days=settings[CONF_BLEED_OFFSET_DAYS],
         awaiting_restart=contraception.get("awaiting_restart", False),
+        awaiting_restart_since=(
+            dt_date.fromisoformat(contraception["awaiting_restart_since"])
+            if contraception.get("awaiting_restart_since")
+            else None
+        ),
+        watchdog_days=settings[CONF_WATCHDOG_DAYS],
     )
     blocker_ids = ", ".join(b.id for b in state.blockers) or "-"
     drift = "ano" if state.drift is not None else "ne"
+    watchdog = f"{state.watchdog_days_silent} dní ticho" if state.watchdog_days_silent is not None else "ne"
     return (
         f"stav balení: {state.phase} (den {state.day}) | "
-        f"konverzace: {state.conversation} | blockery: {blocker_ids} | drift: {drift}"
+        f"konverzace: {state.conversation} | blockery: {blocker_ids} | drift: {drift} | watchdog: {watchdog}"
     )
 
 
@@ -937,6 +1105,12 @@ async def _async_check_contraception_notifications(
         drift_enabled=settings[CONF_DRIFT_DETECTION_ENABLED],
         bleed_offset_days=settings[CONF_BLEED_OFFSET_DAYS],
         awaiting_restart=contraception.get("awaiting_restart", False),
+        awaiting_restart_since=(
+            dt_date.fromisoformat(contraception["awaiting_restart_since"])
+            if contraception.get("awaiting_restart_since")
+            else None
+        ),
+        watchdog_days=settings[CONF_WATCHDOG_DAYS],
     )
 
     pill_reminder_tag = notifications.notification_tag(entry.entry_id, notifications.TAG_PILL_REMINDER)
@@ -1097,7 +1271,7 @@ async def _async_check_contraception_notifications(
             # silently record the assumed period start if ASK_PERIOD was
             # never answered (B4) - never overwrites a value she already
             # confirmed via ASK_PERIOD.
-            await data.async_set_awaiting_restart(True)
+            await data.async_set_awaiting_restart(True, since=today)
             period_confirmed_this_cycle = (
                 data.last_period_start is not None and data.last_period_start >= state.cycle_start
             )
@@ -1146,6 +1320,58 @@ async def _async_check_contraception_notifications(
         )
         await data.async_mark_ask_period_notified(today)
         return prefix + "odeslán dotaz na periodu (ASK_PERIOD)"
+
+    # -- M8 phase D: drift notification (NOTIFICATION-LOGIC-PLAN.md 6.6 rule 4) --
+    # Only reached once no conversation is open (both blocks above already
+    # `return`ed otherwise) - same "at most one open question" ethos as
+    # PARAMETERS-AND-UI.md 2.2, just not formalised as a CONV_* state.
+    if state.drift is not None and notif_state.get("drift_notified_for") != current_cycle_start:
+        proposed = state.drift.proposed_pack_start
+        if proposed is not None:
+            await notifications.async_notify_owner(
+                hass,
+                entry,
+                "🧭 Rozvrh nesedí",
+                f"Rozvrh nesedí: {state.drift.evidence}. Navrhuji posunout začátek balení na "
+                f"{proposed.day}. {proposed.month}.",
+                data={
+                    "actions": notifications.drift_actions(entry.entry_id, proposed.isoformat()),
+                    "tag": notifications.notification_tag(entry.entry_id, notifications.TAG_DRIFT),
+                    "group": notifications.NOTIFICATION_GROUP,
+                },
+                perioder_data=data,
+            )
+            await data.async_mark_drift_notified(current_cycle_start)
+            return prefix + f"odesláno upozornění na možný posun rozvrhu (návrh {proposed.isoformat()})"
+        # D3 (low confidence, no proposal) - surfaced via sensor.*_attention
+        # already (the "watchdog_silence"/"pack_drift" blockers cover the
+        # same ground); not escalated to a push since there's nothing
+        # actionable to offer ([Posunout] needs a date). Deliberately does
+        # NOT mark drift_notified_for here - a D3 signal is meant to keep
+        # showing on the attention sensor for as long as it holds, not be
+        # dismissed by a push that was never sent.
+
+    # -- M8 phase D: watchdog (NOTIFICATION-LOGIC-PLAN.md 6.4) ---------------
+    if state.watchdog_days_silent is not None:
+        last_notified_raw = notif_state.get("watchdog_notified_on")
+        due = last_notified_raw is None or (
+            today - dt_date.fromisoformat(last_notified_raw)
+        ).days >= settings[CONF_WATCHDOG_DAYS]
+        if due:
+            await notifications.async_notify_owner(
+                hass,
+                entry,
+                "🐕 Kontrola",
+                f"Už {state.watchdog_days_silent} dní se nepotvrdil žádný prášek. Je všechno v pořádku?",
+                data={
+                    "actions": notifications.watchdog_actions(entry.entry_id),
+                    "tag": notifications.notification_tag(entry.entry_id, notifications.TAG_WATCHDOG),
+                    "group": notifications.NOTIFICATION_GROUP,
+                },
+                perioder_data=data,
+            )
+            await data.async_mark_watchdog_notified(today)
+            return prefix + f"odeslána kontrola ticha ({state.watchdog_days_silent} dní)"
 
     # -- ordinary daily reminder / escalation / missed-dose alert -----------
     if state.phase != pack_state.PHASE_PILL:
@@ -1379,13 +1605,33 @@ async def _async_check_cycle_notifications(
     # -- start plodného okna --------------------------------------------------
     fertile_start, fertile_end = cm.fertile_window_dates(last_start, cycle_length)
     if notif_state.get("fertility_notified_for") != fertility_key and today >= fertile_start:
+        # M8 phase D (NOTIFICATION-LOGIC-PLAN.md 6.5) - while contraception
+        # isn't actually protecting (off entirely, or this pack cycle is
+        # being skipped) and the goal is explicitly "avoid", sensor.*_fertility
+        # stops being decorative - state the fact, never a recommendation
+        # (boundary 2: no "you should").
+        unprotected_suffix = ""
+        if settings[CONF_GOAL] == GOAL_AVOID:
+            contraception = data.contraception
+            pack_start_raw = contraception.get("pack_start_date")
+            currently_skipped = False
+            if contraception.get("active") and pack_start_raw:
+                cycle_key = pm.current_pack_start(
+                    dt_date.fromisoformat(pack_start_raw),
+                    today,
+                    settings[CONF_PACK_SIZE],
+                    settings[CONF_PAUSE_DAYS],
+                ).isoformat()
+                currently_skipped = contraception.get("skip_pack_for") == cycle_key
+            if not contraception.get("active") or currently_skipped:
+                unprotected_suffix = " (bez antikoncepce)"
         await notifications.async_notify_supporters(
             hass,
             entry,
             CATEGORY_FERTILITY,
             title="Perioder",
-            general_message="Začíná plodné okno.",
-            detailed_message=f"Začíná plodné okno (do {fertile_end.strftime('%d.%m.')}).",
+            general_message=f"Začíná plodné okno.{unprotected_suffix}",
+            detailed_message=f"Začíná plodné okno (do {fertile_end.strftime('%d.%m.')}).{unprotected_suffix}",
             data={
                 "tag": notifications.notification_tag(entry.entry_id, notifications.TAG_FERTILITY_WINDOW),
                 "group": notifications.NOTIFICATION_GROUP,

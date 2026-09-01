@@ -5,6 +5,64 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/); see `ANALYZA-A-ROADMAP.md`
 section 8 for what the pre-1.0.0 range means for this project specifically.
 
+## [0.10.0] - 2026-09-01
+
+### Added
+
+- M8 phase D (see `IMPLEMENTATION-BRIEF.md` section "Increment D", and
+  `NOTIFICATION-LOGIC-PLAN.md` sections 6.4/6.6) - the safety net itself,
+  closing out the 2026-08-31 pack-drift incident's design work.
+  - **Drift notification.** Once `pack_state.assess_drift()` proposes a
+    corrected `pack_start_date` (D1/D2), the owner is told directly:
+    "Rozvrh nesedí: {evidence}. Navrhuji posunout začátek balení na
+    {date}." with `[Posunout]` / `[Je to správně]`. Applying re-runs
+    `assess_drift()` fresh first - the notification may be days old by the
+    time it's tapped - and does nothing (rather than shifting to a stale
+    date) if the re-assessment no longer agrees. "Je to správně" records
+    `drift_dismissed_for` for that cycle so the same signal doesn't nag
+    again until a genuinely new one appears. A D3 (low-confidence, no
+    proposed date) signal stays on `sensor.*_attention` only - there's
+    nothing actionable to offer without a date.
+  - **Watchdog.** `pack_state.assess_watchdog()` (new pure function, unit
+    tested) fires when NO `pill_log` entry of any status exists for
+    `watchdog_days` consecutive days (not just "missed", which the
+    escalation already writes - this is a much larger failure than one
+    unconfirmed dose) AND either at least one of those days was a modelled
+    pill day, or all were modelled pause days and the pause has run
+    implausibly long (see "long pause" below) - the branch that would have
+    actually caught the August incident, since a plain "days since last
+    pill-day confirmation" check is blind to a silent pause that's
+    internally consistent with a wrong model. "Už {n} dní se nepotvrdil
+    žádný prášek. Je všechno v pořádku?" with `[Beru dál]` /
+    `[Neberu toto balení]` (turns on `switch.*_skip_current_pack` for the
+    current cycle) / `[Něco nesedí]` (raises an admin `persistent_notification`
+    rather than guessing).
+  - **"Long pause" blocker**, deferred as a documented gap since increment
+    A: `pause_days + 2` can never be exceeded by `day_in_pack()`'s own
+    count (it wraps at exactly `pack_size + pause_days` by construction),
+    so this needed a real elapsed-time anchor instead. New sticky
+    `awaiting_restart_since` (the calendar date `awaiting_restart` first
+    became true this cycle, cleared alongside it) makes `today -
+    awaiting_restart_since` a genuine, non-wrapping measurement. Message is
+    a fact plus a pointer only, per PARAMETERS-AND-UI.md 2.2: "Pauza je
+    delší než obvyklých {pause_days} dní. Co v takovém případě dělat, je v
+    příbalovém letáku." - no day count, no recommendation.
+  - **Learned `period_duration`.** `storage.py`'s
+    `async_set_last_period_end()` now records one duration sample per
+    volunteered start/end pair (rolling window of the most recent 6). New
+    `settings.effective_period_duration()` averages them once at least 3
+    exist, replacing every direct `settings["period_duration"]` read
+    (`sensor.py`, `binary_sensor.py`, `calendar.py` x3) - same
+    "derive it, replace every call site" pattern as increment A's
+    `effective_cycle_length()`. Falls back to the configured default below
+    that sample threshold.
+  - While contraception isn't actually protecting (off, or this cycle is
+    being skipped) and `goal == "avoid"`, the fertile-window supporter
+    notification now carries " (bez antikoncepce)" - states the fact,
+    recommends nothing (NOTIFICATION-LOGIC-PLAN.md 6.5).
+  - `ANALYZA-A-ROADMAP.md` gained a new M10 milestone section and
+    `README.md` documents the full new surface from increments A-D.
+
 ## [0.9.40] - 2026-09-01
 
 ### Added

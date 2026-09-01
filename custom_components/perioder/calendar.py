@@ -63,7 +63,7 @@ from .const import (
     SHARED_CALENDAR_PERIOD,
     SHARED_CALENDAR_PMS,
 )
-from .settings import effective_cycle_length, get_settings
+from .settings import effective_cycle_length, effective_period_duration, get_settings
 from .storage import PerioderData
 from .time_util import local_today
 
@@ -278,7 +278,7 @@ class PerioderCalendar(CalendarEntity):
                 for _kind, event in _period_and_fertile_blocks(
                     last_start,
                     effective_cycle_length(self._entry, self._data),
-                    settings["period_duration"],
+                    effective_period_duration(self._entry, self._data),
                     settings["pms_window_days"],
                     start_date,
                     end_date,
@@ -357,7 +357,7 @@ class PerioderSharedCalendar(CalendarEntity):
                 _period_and_fertile_blocks(
                     last_start,
                     effective_cycle_length(self._entry, self._data),
-                    settings["period_duration"],
+                    effective_period_duration(self._entry, self._data),
                     settings["pms_window_days"],
                     start_date,
                     end_date,
@@ -505,7 +505,7 @@ class PerioderCategoryCalendar(CalendarEntity):
             for kind, event in _period_and_fertile_blocks(
                 last_start,
                 effective_cycle_length(self._entry, self._data),
-                settings["period_duration"],
+                effective_period_duration(self._entry, self._data),
                 settings["pms_window_days"],
                 start_date,
                 end_date,
