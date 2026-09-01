@@ -31,6 +31,11 @@ PHASE_INACTIVE = "inactive"
 # at a time: CONV_WAIT_RESTART wins over CONV_ASK_PERIOD if both would
 # apply (the older question closes as "assumed" - see __init__.py B4, not
 # yet implemented in increment A).
+# How many days past the end of a normal pause counts as "running long"
+# (PARAMETERS-AND-UI.md 2.2). Used by both assess_watchdog()'s second branch
+# and the long_pause blocker, so the two can never drift apart.
+LONG_PAUSE_GRACE_DAYS = 2
+
 CONV_NONE = "none"
 CONV_ASK_PERIOD = "ask_period"
 CONV_WAIT_RESTART = "wait_restart"
@@ -89,6 +94,8 @@ def evaluate(
     notifications_paused: bool,
     last_period_start: date | None,
     last_period_end: date | None = None,
+    last_confirmed_period_start: date | None = None,
+    period_duration: int = 5,
     drift_dismissed_for: str | None = None,
     drift_enabled: bool = True,
     bleed_offset_days: int = 2,
@@ -147,6 +154,20 @@ def evaluate(
                     suppresses_reminder=True,
                     message="Antikoncepce se momentálně nesleduje.",
                     fix_hint="Zapnout switch.*_contraception_active",
+                )
+            )
+        else:
+            # v0.10.2 (#18): active but no pack start is a real, actionable
+            # state, not an empty one. Without a blocker here
+            # sensor.*_attention reported "0 items" and reminder_suppressed
+            # was False for a setup that cannot possibly work.
+            blockers.append(
+                Blocker(
+                    id="no_pack_started",
+                    severity=SEVERITY_WARN,
+                    suppresses_reminder=True,
+                    message="Není zadaný začátek platíčka, nedá se nic počítat.",
+                    fix_hint="number.*_pill_number_today (kolikátou tabletu dnes bereš)",
                 )
             )
         return PackState(
@@ -240,7 +261,19 @@ def evaluate(
                 )
 
     # -- period end not logged ------------------------------------------------
-    if active and last_period_start is not None and last_period_end is None:
+    # v0.10.2 (#13): only once the estimated end has actually passed - it
+    # used to fire on the day the period started, i.e. while it was still
+    # running - and a `last_period_end` from an EARLIER cycle no longer
+    # counts as this cycle's answer.
+    period_end_missing = last_period_end is None or last_period_end < last_period_start if (
+        last_period_start is not None
+    ) else False
+    if (
+        active
+        and last_period_start is not None
+        and period_end_missing
+        and today >= last_period_start + timedelta(days=period_duration)
+    ):
         blockers.append(
             Blocker(
                 id="period_end_unknown",
@@ -257,10 +290,14 @@ def evaluate(
     # `pause_days` - see evaluate()'s docstring. PARAMETERS-AND-UI.md 2.2
     # "when the pause runs long": a fact plus a pointer, nothing else - no
     # day count, no "you should", no recommendation (boundary 2).
+    # v0.10.2 (#9): same correction as assess_watchdog()'s second branch -
+    # `awaiting_restart_since` already sits `pause_days` days into the
+    # pill-free interval, so the grace period is counted from there, not
+    # from zero. Both now go through LONG_PAUSE_GRACE_DAYS.
     long_pause = (
         awaiting_restart
         and awaiting_restart_since is not None
-        and (today - awaiting_restart_since).days > pause_days + 2
+        and (today - awaiting_restart_since).days > LONG_PAUSE_GRACE_DAYS
     )
     if long_pause:
         blockers.append(
@@ -284,6 +321,7 @@ def evaluate(
         pause_days=pause_days,
         pill_log=pill_log,
         last_period_start=last_period_start,
+        last_confirmed_period_start=last_confirmed_period_start,
         active=active,
         bleed_offset_days=bleed_offset_days,
         tolerance_days=tolerance_days,
@@ -345,6 +383,7 @@ def assess_drift(
     pause_days: int,
     pill_log: dict,
     last_period_start: date | None,
+    last_confirmed_period_start: date | None = None,
     active: bool = True,
     bleed_offset_days: int = 2,
     tolerance_days: int = 2,
@@ -416,6 +455,23 @@ def assess_drift(
         )
 
     # -- D2: bleeding began outside the modelled pause window (medium) ------
+    # v0.10.2 (#3): D2 reads ONLY a *confirmed* period start. The engine
+    # writes an assumed one at `pause_start + bleed_offset_days` whenever
+    # ASK_PERIOD goes unanswered, and that value is by construction inside
+    # the tolerance window below - so feeding it here meant D2 could never
+    # disagree with the model it was derived from, and the one detector
+    # that would have caught the 2026-08-31 incident was permanently dead.
+    # PARAMETERS-AND-UI.md 2.2: "a prediction must never be allowed to
+    # validate the model it came from."
+    #
+    # Callers that have no provenance information may pass
+    # `last_confirmed_period_start` only; `last_period_start` stays in the
+    # signature because D1/D3 and the caller's own bookkeeping still use it.
+    confirmed_period_start = last_confirmed_period_start
+    if confirmed_period_start is not None:
+        last_period_start = confirmed_period_start
+    else:
+        last_period_start = None
     if last_period_start is not None:
         # Which cycle does the MODEL say last_period_start falls into -
         # never last_period_start's own value as the origin, that would be
@@ -520,25 +576,42 @@ def assess_watchdog(
     if pack_start_date is None or skipped or watchdog_days <= 0:
         return None
 
+    # v0.10.2 (#1): count only modelled PILL days as silence, and skip
+    # pause days rather than counting them. The previous version counted
+    # every empty day, so on day 1 of every new pack the seven legitimately
+    # empty pause days were counted as silence and the watchdog fired
+    # seconds after the user confirmed starting the pack - on the one day
+    # of the cycle the ordinary reminder matters most, and (because the
+    # engine's watchdog branch returns) instead of it. A pause day is not
+    # evidence of anything; only an unconfirmed pill day is.
     n = 0
     day = today
-    while pill_log.get(day.isoformat()) is None:
-        n += 1
-        day += timedelta(days=-1)
-        if n > 60:  # safety cap - never scan unboundedly far into the past
-            break
-    if n < watchdog_days:
-        return None
+    scanned = 0
+    while scanned <= 60:  # safety cap - never scan unboundedly into the past
+        if pm.is_pill_day(pm.day_in_pack(pack_start_date, day, pack_size, pause_days), pack_size):
+            if pill_log.get(day.isoformat()) is not None:
+                break
+            n += 1
+        day -= timedelta(days=1)
+        scanned += 1
 
-    window_days = [today - timedelta(days=i) for i in range(watchdog_days)]
-    any_pill_day = any(
-        pm.is_pill_day(pm.day_in_pack(pack_start_date, d, pack_size, pause_days), pack_size)
-        for d in window_days
-    )
-    if any_pill_day:
+    if n >= watchdog_days:
         return n
 
-    if awaiting_restart_since is not None and (today - awaiting_restart_since).days > pause_days + 2:
-        return n
+    # Second branch: the pill-free interval itself has run long. Kept
+    # separate and independent of `n` - NOTIFICATION-LOGIC-PLAN.md 6.4's
+    # whole point is that a pill-day-only check would NOT have caught the
+    # 2026-08-31 incident.
+    #
+    # v0.10.2 (#9): `awaiting_restart_since` latches on the LAST day of the
+    # normal pause (WAIT_RESTART's first day), i.e. `pause_days` pill-free
+    # days have already elapsed by then. Comparing it against
+    # `pause_days + 2` therefore double-counted the pause and only tripped
+    # after roughly 2 * pause_days + 2 days - a 17-day pill-free interval
+    # on a 21/7 regimen instead of the intended 9.
+    if awaiting_restart_since is not None:
+        pill_free_days = pause_days + (today - awaiting_restart_since).days
+        if pill_free_days > pause_days + LONG_PAUSE_GRACE_DAYS:
+            return pill_free_days
 
     return None

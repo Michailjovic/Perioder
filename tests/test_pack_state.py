@@ -28,6 +28,7 @@ def _base_kwargs(**overrides):
         skip_pack_for=None,
         notifications_paused=False,
         last_period_start=None,
+        last_confirmed_period_start=None,
     )
     kwargs.update(overrides)
     return kwargs
@@ -43,6 +44,10 @@ def test_incident_regression_d2_proposes_normalised_date() -> None:
     result = ps.assess_drift(
         pack_start_date=date(2026, 8, 7),
         last_period_start=date(2026, 8, 23),
+        # v0.10.2 (#3): D2 reads the CONFIRMED value only. 23 Aug was logged
+        # by hand via date.*_last_period_start, so it is confirmed - that is
+        # exactly why the incident was detectable at all.
+        last_confirmed_period_start=date(2026, 8, 23),
         pack_size=21,
         pause_days=7,
         today=date(2026, 9, 1),
@@ -51,6 +56,30 @@ def test_incident_regression_d2_proposes_normalised_date() -> None:
     assert result is not None
     assert result.confidence == ps.CONFIDENCE_MEDIUM
     assert result.proposed_pack_start == date(2026, 8, 29)
+
+
+def test_d2_ignores_an_assumed_period_start() -> None:
+    """v0.10.2 (#3) - the fix that matters most.
+
+    An unanswered ASK_PERIOD writes an assumed period start at
+    `pause_start + bleed_offset_days`, which is by construction inside D2's
+    own tolerance window. Feeding it to D2 meant the detector could never
+    disagree with the model it was derived from, and since the assumed
+    write also overwrites last cycle's confirmed value, the evidence was
+    destroyed once per cycle. For a low-engagement user the safety net was
+    permanently off.
+    """
+    assumed = date(2026, 8, 7) + __import__("datetime").timedelta(days=21 + 2)
+    result = ps.assess_drift(
+        pack_start_date=date(2026, 8, 7),
+        last_period_start=assumed,
+        last_confirmed_period_start=None,  # nothing confirmed this cycle
+        pack_size=21,
+        pause_days=7,
+        today=date(2026, 9, 1),
+        pill_log={},
+    )
+    assert result is None
 
 
 def test_d1_confirmed_dose_on_modelled_pause_day_is_high_confidence() -> None:
@@ -215,6 +244,7 @@ def test_evaluate_carries_drift_assessment_into_blockers() -> None:
             pack_start_date=date(2026, 8, 7),
             today=date(2026, 9, 1),
             last_period_start=date(2026, 8, 23),
+            last_confirmed_period_start=date(2026, 8, 23),
         )
     )
     ids = {b.id for b in state.blockers}
@@ -342,6 +372,23 @@ def test_assess_watchdog_fires_on_silent_pill_days() -> None:
     assert n is not None and n >= 3
 
 
+def _pack_taken(pack_start: date, count: int = PACK_SIZE) -> dict:
+    """A pill log for someone who took the whole active part of a pack.
+
+    v0.10.2: the watchdog tests used `pill_log={}` to mean "the pause is
+    silent", but an empty log also means every pill day before the pause was
+    unconfirmed - which is a real thing to fire about. The fixture was
+    hiding the day-1 bug below rather than exercising the case its own
+    docstring described.
+    """
+    from datetime import timedelta as _td
+
+    return {
+        (pack_start + _td(days=i)).isoformat(): {"status": "taken", "logged_at": None}
+        for i in range(count)
+    }
+
+
 def test_assess_watchdog_silent_pause_days_alone_do_not_fire_without_long_pause() -> None:
     """The August incident's exact shape: a silent pause that is internally
     consistent with the model must NOT trip the watchdog by itself - only
@@ -355,13 +402,59 @@ def test_assess_watchdog_silent_pause_days_alone_do_not_fire_without_long_pause(
             today=today,
             pack_size=PACK_SIZE,
             pause_days=PAUSE_DAYS,
-            pill_log={},
+            pill_log=_pack_taken(pack_start),
             skipped=False,
             watchdog_days=3,
             awaiting_restart_since=None,
         )
         is None
     )
+
+
+def test_assess_watchdog_does_not_fire_on_day_one_of_a_new_pack() -> None:
+    """v0.10.2 (#1). The pause's seven legitimately empty days were counted
+    as silence, so the watchdog fired seconds after the user confirmed
+    starting a new pack - and, because the engine's watchdog branch returns,
+    it fired *instead of* the reminder to take the first tablet. The one day
+    of the cycle the reminder matters most.
+    """
+    previous = date(2026, 8, 29)
+    new_pack = previous + __import__("datetime").timedelta(days=PACK_SIZE + PAUSE_DAYS)
+    assert (
+        ps.assess_watchdog(
+            pack_start_date=new_pack,
+            today=new_pack,
+            pack_size=PACK_SIZE,
+            pause_days=PAUSE_DAYS,
+            pill_log=_pack_taken(previous),
+            skipped=False,
+            watchdog_days=3,
+            awaiting_restart_since=None,
+        )
+        is None
+    )
+
+
+def test_assess_watchdog_still_fires_on_genuinely_unconfirmed_pill_days() -> None:
+    """The counterpart: skipping pause days must not make the watchdog blind.
+    Four unconfirmed pill days at the end of a pack still fire, even with a
+    pause sitting between them and today.
+    """
+    pack_start = date(2026, 8, 29)
+    td = __import__("datetime").timedelta
+    log = _pack_taken(pack_start, count=PACK_SIZE - 4)  # last 4 pill days unconfirmed
+    today = pack_start + td(days=PACK_SIZE + PAUSE_DAYS)  # day 1 of the next pack
+    n = ps.assess_watchdog(
+        pack_start_date=today,
+        today=today,
+        pack_size=PACK_SIZE,
+        pause_days=PAUSE_DAYS,
+        pill_log=log,
+        skipped=False,
+        watchdog_days=3,
+        awaiting_restart_since=None,
+    )
+    assert n is not None and n >= 3
 
 
 def test_assess_watchdog_fires_on_over_long_pause() -> None:

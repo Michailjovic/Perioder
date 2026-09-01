@@ -117,6 +117,7 @@ TAG_STOCK_CHECK = "stock_check"
 # alongside it.
 TAG_CATCHUP = "catchup"
 TAG_SKIP_ENDED = "skip_ended"
+TAG_LONG_PAUSE = "long_pause"  # v0.10.2 (#10)
 # M8 phase D (v0.10.0) - own tags, same reasoning: neither shares the "one
 # open question" ASK_PERIOD/WAIT_RESTART slot, and both can legitimately
 # fire alongside it or each other.

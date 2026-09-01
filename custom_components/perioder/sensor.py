@@ -51,15 +51,35 @@ async def async_setup_entry(
     )
 
 
+_PACK_STATE_CACHE: dict[str, tuple[tuple, ps.PackState]] = {}
+
+
 def _evaluate_pack_state(entry: ConfigEntry, data: PerioderData) -> ps.PackState:
     """Shared by AttentionSensor and PackDaysRemainingSensor (M8, A5/A6) so
     the two entities can never disagree about what the pack is doing - both
     call `pack_state.evaluate()`, never their own bespoke math. See
     pack_state.py's module docstring.
     """
+    # v0.10.2 - memoised on (entry, day, storage version). AttentionSensor
+    # calls this in both native_value and extra_state_attributes,
+    # PackDaysRemainingSensor calls it again, and async_save() re-renders every
+    # listener - so one engine run that wrote three times triggered about a
+    # dozen full evaluations, each walking up to 28 days twice for D1/D3 plus
+    # up to 60 iterations in assess_watchdog(). The version counter makes
+    # invalidation exact rather than guessed.
+    #
+    # get_settings() is deliberately NOT cached the same way: time.py and
+    # select.py write straight to entry.options without a reload, so there is
+    # no reliable invalidation signal, and a stale settings dict would be a
+    # correctness bug rather than a slow path.
+    cache_key = (data.version, local_today(), id(entry.options), id(entry.data))
+    cached = _PACK_STATE_CACHE.get(entry.entry_id)
+    if cached is not None and cached[0] == cache_key:
+        return cached[1]
+
     settings = get_settings(entry)
     contraception = data.contraception
-    return ps.evaluate(
+    state = ps.evaluate(
         active=contraception["active"],
         pack_start_date=(
             date.fromisoformat(contraception["pack_start_date"]) if contraception["pack_start_date"] else None
@@ -74,6 +94,11 @@ def _evaluate_pack_state(entry: ConfigEntry, data: PerioderData) -> ps.PackState
         notifications_paused=data.notifications["paused"],
         last_period_start=data.last_period_start,
         last_period_end=data.last_period_end,
+        # v0.10.2 (#3): D2 must see ONLY confirmed observations - see
+        # pack_state.assess_drift(). Passing last_period_start here left the
+        # detector validating the model it came from.
+        last_confirmed_period_start=data.last_confirmed_period_start,
+        period_duration=effective_period_duration(entry, data),
         drift_dismissed_for=data.notifications.get("drift_dismissed_for"),
         drift_enabled=settings[CONF_DRIFT_DETECTION_ENABLED],
         bleed_offset_days=settings[CONF_BLEED_OFFSET_DAYS],
@@ -85,6 +110,8 @@ def _evaluate_pack_state(entry: ConfigEntry, data: PerioderData) -> ps.PackState
         ),
         watchdog_days=settings[CONF_WATCHDOG_DAYS],
     )
+    _PACK_STATE_CACHE[entry.entry_id] = (cache_key, state)
+    return state
 
 
 class _PerioderSensorBase(SensorEntity):

@@ -223,6 +223,10 @@ class PerioderData:
         # sensor.*_notification_debug (sensor.py). Empty until the first run
         # completes (normally within seconds of HA starting).
         self.debug_trace: dict[str, Any] = {}
+        # v0.10.2 - bumped on every save, so callers can cache values derived
+        # from this data (see sensor._evaluate_pack_state()) without having to
+        # guess when they went stale.
+        self.version: int = 0
 
     async def async_load(self) -> None:
         """Load data from storage, backfilling any keys missing from an older schema."""
@@ -254,6 +258,7 @@ class PerioderData:
     async def async_save(self) -> None:
         if self.data is not None:
             await self.store.async_save(self.data)
+            self.version += 1
             self._notify_listeners()
 
     def add_listener(self, listener: Any) -> Any:
@@ -317,8 +322,14 @@ class PerioderData:
             self.data["last_period_start_source"] = source
             if source == "confirmed":
                 self.data["last_confirmed_period_start"] = value.isoformat()
-            self.data["last_period_end"] = None
-            self.data["pms_override"] = None
+                # v0.10.2 (#14): only a CONFIRMED new cycle clears these.
+                # They used to be wiped unconditionally, so the silent
+                # once-a-cycle "assumed" write - which the user never sees
+                # and never asked for - deleted a hand-logged period end and
+                # a hand-set PMS override without any signal. A prediction
+                # must not destroy an observation.
+                self.data["last_period_end"] = None
+                self.data["pms_override"] = None
             await self.async_save()
 
     @property
@@ -621,6 +632,16 @@ class PerioderData:
         if self.data:
             self.data["notifications"]["restock_notified_for"] = cycle_start_date
             self.data["notifications"]["restock_notification_active"] = True
+            await self.async_save()
+
+    async def async_mark_long_pause_notified(self, cycle_start_date: str) -> None:
+        """Record that the long-pause notice went out for this cycle
+        (v0.10.2, #10). `long_pause_notified_for` existed since v0.10.0 but
+        nothing ever wrote it, so the message only ever appeared as an
+        attention blocker and never as a push.
+        """
+        if self.data:
+            self.data["notifications"]["long_pause_notified_for"] = cycle_start_date
             await self.async_save()
 
     async def async_mark_low_stock_notified(self) -> None:

@@ -5,6 +5,136 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/); see `ANALYZA-A-ROADMAP.md`
 section 8 for what the pre-1.0.0 range means for this project specifically.
 
+## [0.10.2] - 2026-09-01
+
+Every defect found by the v0.10.1 review (`REVIEW-0.10.1.md`). All of these
+were introduced by M8; none predate it. Verified by re-running the day-by-day
+cycle simulation against the fixed code - see that document's closing section
+for the method.
+
+### Fixed - notifications Alina actually receives
+
+- **The watchdog no longer fires on day 1 of every new pack, and can no longer
+  swallow the daily reminder.** `assess_watchdog()` counted the seven
+  legitimately empty pause days as silence, so seconds after confirming a new
+  pack she got "🐕 Už 8 dní se nepotvrdil žádný prášek" - and because the
+  engine's watchdog branch `return`s, she got it *instead of* the reminder to
+  take the first tablet. The one day of the cycle the reminder matters most.
+  Silence is now counted over modelled pill days only; pause days are skipped,
+  not counted. The over-long-pause branch stays, unchanged in intent.
+- **"Začala jsem" now logs the dose.** Confirming a pack start means tablet one
+  was taken; the handler only moved `pack_start_date`, so she was still
+  reminded that evening, escalated at, and told "Včera zůstal nevzatý prášek"
+  the next morning.
+- **Drift, watchdog, catch-up, long-pause and skip-ended no longer arrive at
+  midnight.** None had a time condition or a scheduler candidate, so the only
+  scheduled moment their condition could be observed was
+  `_next_local_midnight()` - at `critical` intensity, which bypasses silent
+  mode. All are now gated on `pack_start_notify_time`, and
+  `_compute_next_check_at()` gained one unconditional daily morning candidate.
+  Gating them in the morning is also what stops them competing with the 21:00
+  reminder: by evening each one's dedup key is already set for the day.
+- **The stock check is no longer a day early.** `day_before_restart` used
+  `pack_cycle_length - 1`, but `day_in_pack()` is 1-based, so "Zítra začíná
+  nové platíčko" arrived two days before it was true and disagreed with
+  `pack_state`'s own `low_pills_for_pack` blocker. Fixed in the engine and in
+  the scheduler's mirror of it.
+- **"Nové balení začíná, vynechání skončilo." no longer repeats forever, and
+  now carries a tag.** `skip_pack_for` is never nulled (the switch self-clears
+  by comparing keys), so `!= current_cycle_start` was true for every future
+  cycle - the notice fired on day 1 of every pack, indefinitely, and was the
+  one send in the package with no `tag` at all, so it stacked in the shade.
+  It now fires only for the cycle the skip actually applied to.
+- **The catch-up prompt no longer repeats daily.** Its dedup key was the newest
+  unconfirmed date, which moves every day a run grows, so it was re-sent on top
+  of the reminder and up to three escalations. It now keys on the earliest
+  unconfirmed day, which is stable for the whole run.
+- **The long-pause message is actually sent.** `long_pause_notified_for` was
+  declared and defaulted but read and written by nobody, so the text existed
+  only as an attention blocker. Now a real push, once per cycle, still just a
+  fact plus a pointer to the leaflet.
+- **A fresh install no longer announces "Doma zbývá jen 0 tablet(y)".**
+  `pills_in_stock` defaults to 0, so the very first engine run pushed a
+  low-stock warning to the owner and every supporter before anyone could enter
+  a count.
+
+### Fixed - the safety net
+
+- **Drift signal D2 works again.** The provenance flag from
+  `PARAMETERS-AND-UI.md` 2.2 was implemented in storage but `pack_state` had no
+  provenance parameter and nothing ever read `last_confirmed_period_start`. An
+  unanswered ASK_PERIOD writes an assumed period start at
+  `pause_start + bleed_offset_days`, which is by construction inside D2's own
+  tolerance window - so D2 could never disagree with the model it was derived
+  from, and the one detector that would have caught the 2026-08-31 incident was
+  permanently dead. It now reads confirmed observations only.
+- **The silent assumed write no longer destroys user data.**
+  `async_set_last_period_start()` cleared `last_period_end` and `pms_override`
+  unconditionally, including for the assumption the user never sees - so a
+  hand-logged period end and a hand-set PMS override vanished once a cycle with
+  no signal. Only a confirmed new cycle clears them.
+- **A stale "Začala jsem" tap can no longer shift the whole schedule.** The
+  action writes `pack_start_date = today`, so a notification tapped three days
+  late moved everything by three days - re-creating the exact class of error M8
+  exists to prevent. It is now accepted only while `awaiting_restart` is set,
+  which also makes a double tap idempotent. (`ACTION_PACK_STARTED_YESTERDAY`
+  from spec 6.7 stays unimplemented on purpose: WAIT_RESTART already carries
+  three actions, and the Companion app drops the fourth.)
+- **The long-pause threshold was off by `pause_days`.**
+  `awaiting_restart_since` latches on the last day of the normal pause, so
+  `pause_days` pill-free days have already elapsed by then; comparing it
+  against `pause_days + 2` double-counted the pause and only tripped after a
+  17-day pill-free interval instead of the intended 9. Both the blocker and
+  `assess_watchdog()`'s second branch now go through one
+  `LONG_PAUSE_GRACE_DAYS` constant so they cannot drift apart again.
+- **`period_end_unknown` no longer fires while the period is still running**,
+  and a `last_period_end` from an earlier cycle no longer counts as this
+  cycle's answer.
+- **Active with no `pack_start_date` now produces a suppressing blocker**
+  (`no_pack_started`). It reported "0 items" and `reminder_suppressed = False`
+  for a configuration that cannot work.
+
+### Fixed - scheduler and state
+
+- **Scheduled-timer leak.** `_schedule["cancel"]` was overwritten without ever
+  being called, so every manual `async_request_reschedule()` - every
+  notification action, entity write and service call - added a permanently live
+  parallel scheduler chain, and unload cancelled only the last. After an entry
+  reload (`OptionsFlowWithReload` does one on every settings save) the orphans
+  kept running the old closure against the old `PerioderData`, which holds the
+  same `Store` key: two instances writing one file, lost writes, and
+  notifications sent from pre-reload settings. **This one was missed by the
+  written review and caught on the second pass.**
+- **Five services now reschedule after writing**: `log_period_start`,
+  `log_period_end`, `log_pill_taken`, `start_new_pack`,
+  `set_contraception_active` - all write state the scheduler builds candidates
+  from, and their entity equivalents already did this. So does the "Odložit"
+  action, the only handler that skipped it, where a snooze shorter than the
+  pending wake was a silent no-op.
+
+### Changed
+
+- `pack_state.evaluate()` is memoised on `(storage version, day, entry
+  identity)`. `AttentionSensor` calls it in both `native_value` and
+  `extra_state_attributes`, `PackDaysRemainingSensor` calls it again, and
+  `async_save()` re-renders every listener - so a single engine run that wrote
+  three times triggered about a dozen full evaluations, each walking up to 28
+  days twice for D1/D3 plus up to 60 iterations in `assess_watchdog()`.
+  `PerioderData.version` (bumped on every save) makes invalidation exact.
+  `get_settings()` is deliberately left uncached: `time.py` and `select.py`
+  write straight to `entry.options` without a reload, so there is no reliable
+  invalidation signal and a stale settings dict would be a correctness bug.
+
+### Tests
+
+- Watchdog: day 1 of a new pack must not fire; genuinely unconfirmed pill days
+  still must, even with a pause between them and today.
+- D2 must ignore an assumed period start and still fire on a confirmed one.
+- The `pill_log={}` fixture in the watchdog tests was replaced with a realistic
+  one - an empty log also means every pill day before the pause was
+  unconfirmed, which is a real thing to fire about, so the fixture was hiding
+  the day-1 bug rather than exercising the case its docstring described.
+
 ## [0.10.1] - 2026-09-01
 
 ### Fixed

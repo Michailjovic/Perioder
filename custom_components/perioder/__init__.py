@@ -349,6 +349,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             )
             next_at = local_now() + _HEARTBEAT
             next_reason = f"záložní kontrola za {_HEARTBEAT} (CHYBA při plánování: {err})"
+        # v0.10.2: cancel the previous timer BEFORE arming the next one.
+        # Without this every manual async_request_reschedule() - every
+        # notification action, every entity write, every service call - added
+        # a permanently live parallel scheduler chain, and `_cancel_schedule`
+        # on unload only ever cancelled the last one. After an entry reload
+        # (OptionsFlowWithReload does one on every settings save) the orphans
+        # kept running the old closure against the old PerioderData, which
+        # holds the SAME Store key - two instances writing the same file,
+        # lost writes, and notifications sent from pre-reload settings.
+        if _schedule["cancel"] is not None:
+            _schedule["cancel"]()
+            _schedule["cancel"] = None
         _schedule["cancel"] = async_track_point_in_time(hass, _async_run_and_reschedule, next_at)
         await _async_update_debug_trace(hass, entry, data, outcome, next_at, next_reason)
 
@@ -448,6 +460,12 @@ async def _async_handle_notification_action(hass: HomeAssistant, event: Event) -
         settings = get_settings(entry)
         until = local_now() + timedelta(minutes=settings[CONF_ESCALATION_REPEAT_MINUTES])
         await data.async_snooze(until)
+        # v0.10.2 (#5): the only action handler that skipped this. The
+        # scheduler reads `snoozed_until` directly, so a snooze shorter than
+        # the already-scheduled wake was a no-op - the escalation arrived at
+        # exactly the time it would have without tapping "Odložit".
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
         return
 
     # -- M8, v0.9.39: the ASK_PERIOD / WAIT_RESTART conversation and the
@@ -487,9 +505,28 @@ async def _async_handle_notification_action(hass: HomeAssistant, event: Event) -
         data = hass.data.get(DOMAIN, {}).get(entry_id)
         if data is None:
             return
+        # v0.10.2 (#11): only accept this while a restart is actually being
+        # awaited. The action writes `pack_start_date = today`, so a
+        # notification tapped three days late used to shift the entire
+        # schedule by three days - re-creating the exact class of error M8
+        # exists to prevent. `awaiting_restart` is set when WAIT_RESTART
+        # starts asking and cleared by async_start_new_pack(), so it is
+        # precisely "is this tap still answering a live question?", and it
+        # makes a double tap idempotent for free. Same staleness discipline
+        # ACTION_APPLY_DRIFT already uses.
+        if not data.contraception.get("awaiting_restart", False):
+            _LOGGER.debug(
+                "Perioder: ignoring a stale 'Začala jsem' tap - no restart is being awaited"
+            )
+            return
         # async_start_new_pack() also clears awaiting_restart - a fresh
         # pack starting is exactly the event WAIT_RESTART exists to catch.
         await data.async_start_new_pack(local_today())
+        # v0.10.2 (#2): starting a pack means tablet number one was taken.
+        # Without this she was told "confirmed you started" and then still
+        # got the evening reminder, the escalations, and "Včera zůstal
+        # nevzatý prášek" the next morning.
+        await data.async_log_pill_taken(local_today())
         if data.async_request_reschedule is not None:
             await data.async_request_reschedule()
         return
@@ -769,6 +806,23 @@ def _compute_next_check_at(entry: ConfigEntry, data: PerioderData) -> tuple[date
         (_next_local_midnight(now), "půlnoc (přechod na nový den)"),
     ]
 
+    # v0.10.2 (#4): a guaranteed daily wake at the morning time. The
+    # skip-ended, catch-up, drift, long-pause and watchdog branches are all
+    # gated on it, and previously none of them had a candidate of their own -
+    # so the only moment their condition was ever observed was midnight, and
+    # that is when they arrived on her phone. One unconditional candidate is
+    # cheaper than five conditional ones and cannot fall out of sync with the
+    # engine's branches the way a hand-mirrored condition can (that mismatch
+    # is exactly bug #8). An over-eager wake is harmless by this function's
+    # own contract: the check re-runs, finds nothing, reschedules.
+    morning_today = datetime.combine(today, dt_time.fromisoformat(settings[CONF_PACK_START_NOTIFY_TIME]))
+    candidates.append(
+        (
+            morning_today if now < morning_today else morning_today + timedelta(days=1),
+            "ranní kontrola (drift, watchdog, dohánění)",
+        )
+    )
+
     # -- cycle transition notifications (v0.9.29) - independent of
     # contraception, see _async_check_cycle_notifications() -------------
     last_start = data.last_period_start
@@ -826,6 +880,8 @@ def _compute_next_check_at(entry: ConfigEntry, data: PerioderData) -> tuple[date
             notifications_paused=notif_state["paused"],
             last_period_start=data.last_period_start,
             last_period_end=data.last_period_end,
+            last_confirmed_period_start=data.last_confirmed_period_start,
+            period_duration=effective_period_duration(entry, data),
             drift_dismissed_for=notif_state.get("drift_dismissed_for"),
             drift_enabled=settings[CONF_DRIFT_DETECTION_ENABLED],
             bleed_offset_days=settings[CONF_BLEED_OFFSET_DAYS],
@@ -850,7 +906,11 @@ def _compute_next_check_at(entry: ConfigEntry, data: PerioderData) -> tuple[date
             ):
                 candidates.append((pack_start_notify_dt, "dotaz na periodu (ASK_PERIOD)"))
 
-            day_before_restart = pm.pack_cycle_length(pack_size, pause_days) - 1
+            # v0.10.2 (#8): mirrors the engine - the last day of the cycle
+            # is `pack_cycle_length`, not one less (day_in_pack() is 1-based).
+            day_before_restart = pm.pack_cycle_length(
+                settings[CONF_PACK_SIZE], settings[CONF_PAUSE_DAYS]
+            )
             if (
                 state.phase == pack_state.PHASE_PAUSE
                 and state.day == day_before_restart
@@ -1029,6 +1089,10 @@ def _pack_state_debug_suffix(entry: ConfigEntry, data: PerioderData) -> str:
         notifications_paused=data.notifications["paused"],
         last_period_start=data.last_period_start,
         last_period_end=data.last_period_end,
+        # v0.10.2 (#3): D2 must see ONLY confirmed observations, never the
+        # silent "assumed" write - see pack_state.assess_drift().
+        last_confirmed_period_start=data.last_confirmed_period_start,
+        period_duration=effective_period_duration(entry, data),
         drift_dismissed_for=data.notifications.get("drift_dismissed_for"),
         drift_enabled=settings[CONF_DRIFT_DETECTION_ENABLED],
         bleed_offset_days=settings[CONF_BLEED_OFFSET_DAYS],
@@ -1101,6 +1165,10 @@ async def _async_check_contraception_notifications(
         notifications_paused=notif_state["paused"],
         last_period_start=data.last_period_start,
         last_period_end=data.last_period_end,
+        # v0.10.2 (#3): D2 must see ONLY confirmed observations, never the
+        # silent "assumed" write - see pack_state.assess_drift().
+        last_confirmed_period_start=data.last_confirmed_period_start,
+        period_duration=effective_period_duration(entry, data),
         drift_dismissed_for=notif_state.get("drift_dismissed_for"),
         drift_enabled=settings[CONF_DRIFT_DETECTION_ENABLED],
         bleed_offset_days=settings[CONF_BLEED_OFFSET_DAYS],
@@ -1130,6 +1198,10 @@ async def _async_check_contraception_notifications(
 
     side_notes: list[str] = []
     current_cycle_start = state.cycle_start.isoformat()
+    # v0.10.2 (#6): the cycle that just ended, for the skip-ended notice.
+    previous_cycle_start = (
+        state.cycle_start - timedelta(days=pm.pack_cycle_length(pack_size, pause_days))
+    ).isoformat()
 
     # -- pack running low (once per pack) --------------------------------
     days_left = pm.days_until_pack_ends(state.day, pack_size)
@@ -1186,7 +1258,13 @@ async def _async_check_contraception_notifications(
     # is about the real count in number.*_pills_in_stock (is there actually a
     # next pack at home, or is it time to buy more).
     low_stock_tag = notifications.notification_tag(entry.entry_id, notifications.TAG_LOW_STOCK)
-    low_stock_due = data.pills_in_stock <= settings[CONF_LOW_STOCK_THRESHOLD]
+    # v0.10.2 (#15): `pills_in_stock` defaults to 0, so on a brand-new entry
+    # the very first engine run pushed "Doma zbývá jen 0 tablet(y)" to the
+    # owner and every supporter before anyone could enter a count. An empty
+    # pill_log means nothing has ever been tracked - treat the count as
+    # unknown rather than as zero.
+    stock_ever_established = bool(contraception["pill_log"]) or data.pills_in_stock > 0
+    low_stock_due = stock_ever_established and data.pills_in_stock <= settings[CONF_LOW_STOCK_THRESHOLD]
     if low_stock_due and not notif_state["low_stock_notified"]:
         low_stock_data = {
             "tag": low_stock_tag,
@@ -1231,7 +1309,12 @@ async def _async_check_contraception_notifications(
     # -- B5: conditional stock check, day before the new pack ---------------
     # Only if stock is actually short - with a healthy count this never
     # fires, which is the whole point (PARAMETERS-AND-UI.md 2.2/B5).
-    day_before_restart = pm.pack_cycle_length(pack_size, pause_days) - 1
+    # v0.10.2 (#8): day_in_pack() is 1-based, so the last day of the cycle -
+    # where pause_ends_in == 1 and "Zítra" is actually true - is
+    # `pack_cycle_length`, not one less. The old value made the message a day
+    # early and disagreed with pack_state's own low_pills_for_pack blocker,
+    # which correctly keys off pause_ends_in == 1.
+    day_before_restart = pm.pack_cycle_length(pack_size, pause_days)
     if (
         state.phase == pack_state.PHASE_PAUSE
         and state.day == day_before_restart
@@ -1254,15 +1337,29 @@ async def _async_check_contraception_notifications(
         await data.async_mark_stock_check_notified(current_cycle_start)
         side_notes.append("odeslán dotaz na zásobu pro nové platíčko")
 
+    # v0.10.2 (#4): the four branches below (skip-ended, catch-up, drift,
+    # watchdog) had no time condition and no scheduler candidate, so the only
+    # scheduled moment their condition could ever be observed was
+    # _next_local_midnight() - they all landed on her phone at 00:00, at
+    # `critical` intensity, which bypasses silent mode. Gating them on the
+    # morning time also means they can no longer swallow the evening
+    # reminder: by 21:00 each one's own dedup key is already set for today.
+    morning_due = now >= datetime.combine(today, pack_start_notify_time)
+
     # -- M8 phase C: skip-ended notice ---------------------------------------
     # The moment a skipped pack's cycle rolls over into a new one (the
     # switch has "self-cleared" - see pack_state.py's `skipped` check and
     # switch.py's `SkipCurrentPackSwitch`), say so once before the ordinary
     # pack-start/reminder flow below (NOTIFICATION-LOGIC-PLAN.md 6.5).
     if (
-        state.day == 1
-        and contraception.get("skip_pack_for") is not None
-        and contraception["skip_pack_for"] != current_cycle_start
+        morning_due
+        and state.day == 1
+        # v0.10.2 (#6): only when the skip applied to the cycle that just
+        # ENDED. `skip_pack_for` is never nulled (the switch self-clears by
+        # comparing keys, not by writing), so "is not None and != current"
+        # was true for every future cycle forever - the notice repeated on
+        # day 1 of every pack until the field happened to be overwritten.
+        and contraception.get("skip_pack_for") == previous_cycle_start
         and notif_state.get("pack_start_notified_for") != current_cycle_start
     ):
         await notifications.async_notify_owner(
@@ -1270,15 +1367,27 @@ async def _async_check_contraception_notifications(
             entry,
             "💊 Nové platíčko",
             "Nové balení začíná, vynechání skončilo.",
+            # v0.10.2 (#7): this was the one send in the package with no tag
+            # at all - TAG_SKIP_ENDED was defined and never used. With #6 it
+            # stacked in the shade indefinitely: the v0.9.37 bug.
+            data={
+                "tag": notifications.notification_tag(entry.entry_id, notifications.TAG_SKIP_ENDED),
+                "group": notifications.NOTIFICATION_GROUP,
+            },
             perioder_data=data,
         )
         await data.async_mark_pack_start_notified(current_cycle_start)
         side_notes.append("odeslána zpráva o konci vynechání balení")
 
     # -- M8 phase C: catch-up prompt (PARAMETERS-AND-UI.md 4.2b) -------------
-    if state.phase != pack_state.PHASE_SKIPPED:
+    if morning_due and state.phase != pack_state.PHASE_SKIPPED:
         unconfirmed = _unconfirmed_pill_days(contraception, pack_start, pack_size, pause_days, today)
-        if len(unconfirmed) >= 2 and notif_state.get("catchup_notified_for") != unconfirmed[-1].isoformat():
+        # v0.10.2 (#12): key on the EARLIEST unconfirmed day, not the latest.
+        # The latest moves every day a run grows, so the prompt was re-sent
+        # daily on top of the reminder and up to three escalations - against
+        # "at most one open question". The earliest is stable for the whole
+        # run and only changes once the run itself does.
+        if len(unconfirmed) >= 2 and notif_state.get("catchup_notified_for") != unconfirmed[0].isoformat():
             dashboard_path = settings.get(CONF_OWNER_DASHBOARD_PATH)
             catchup_data = {
                 "actions": notifications.catchup_actions(entry.entry_id),
@@ -1295,7 +1404,7 @@ async def _async_check_contraception_notifications(
                 data=catchup_data,
                 perioder_data=data,
             )
-            await data.async_mark_catchup_notified(unconfirmed[-1].isoformat())
+            await data.async_mark_catchup_notified(unconfirmed[0].isoformat())
             side_notes.append("odeslán dotaz na dodatečné potvrzení tablet")
 
     prefix = (", ".join(side_notes) + "; ") if side_notes else ""
@@ -1359,11 +1468,42 @@ async def _async_check_contraception_notifications(
         await data.async_mark_ask_period_notified(today)
         return prefix + "odeslán dotaz na periodu (ASK_PERIOD)"
 
+    # -- M8 phase D: long pause (v0.10.2, #10) -------------------------------
+    # `long_pause_notified_for` was declared in NotificationState and
+    # defaulted, but read and written by nobody - the message existed only as
+    # an attention blocker and never went out as a push, though
+    # PARAMETERS-AND-UI.md 2.2 requires both. Fact plus a pointer to the
+    # leaflet, once per cycle, nothing more (boundary 2: no day count of lost
+    # protection, no recommendation).
+    long_pause_blocker = next((b for b in state.blockers if b.id == "long_pause"), None)
+    if (
+        morning_due
+        and long_pause_blocker is not None
+        and notif_state.get("long_pause_notified_for") != current_cycle_start
+    ):
+        await notifications.async_notify_owner(
+            hass,
+            entry,
+            "🌙 Dlouhá pauza",
+            long_pause_blocker.message,
+            data={
+                "tag": notifications.notification_tag(entry.entry_id, notifications.TAG_LONG_PAUSE),
+                "group": notifications.NOTIFICATION_GROUP,
+            },
+            perioder_data=data,
+        )
+        await data.async_mark_long_pause_notified(current_cycle_start)
+        side_notes.append("odeslána zpráva o dlouhé pauze")
+
     # -- M8 phase D: drift notification (NOTIFICATION-LOGIC-PLAN.md 6.6 rule 4) --
     # Only reached once no conversation is open (both blocks above already
     # `return`ed otherwise) - same "at most one open question" ethos as
     # PARAMETERS-AND-UI.md 2.2, just not formalised as a CONV_* state.
-    if state.drift is not None and notif_state.get("drift_notified_for") != current_cycle_start:
+    if (
+        morning_due
+        and state.drift is not None
+        and notif_state.get("drift_notified_for") != current_cycle_start
+    ):
         proposed = state.drift.proposed_pack_start
         if proposed is not None:
             await notifications.async_notify_owner(
@@ -1390,7 +1530,7 @@ async def _async_check_contraception_notifications(
         # dismissed by a push that was never sent.
 
     # -- M8 phase D: watchdog (NOTIFICATION-LOGIC-PLAN.md 6.4) ---------------
-    if state.watchdog_days_silent is not None:
+    if morning_due and state.watchdog_days_silent is not None:
         last_notified_raw = notif_state.get("watchdog_notified_on")
         due = last_notified_raw is None or (
             today - dt_date.fromisoformat(last_notified_raw)
@@ -1709,6 +1849,12 @@ def _async_register_services(hass: HomeAssistant) -> None:
             raise ValueError("Cannot log a period start in the future")
         data = _get_entry_data(hass, call.data["config_entry_id"])
         await data.async_set_last_period_start(log_date)
+        # v0.10.2 (#5): the entity equivalents all reschedule after writing
+        # (time.py's docstring explains why); the services did not, so a
+        # change made from an automation, voice or NFC stayed invisible until
+        # the next accidental wake - up to the 6h heartbeat.
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
 
     hass.services.async_register(
         DOMAIN,
@@ -1726,6 +1872,12 @@ def _async_register_services(hass: HomeAssistant) -> None:
         if last_start is not None and log_date < last_start:
             raise ValueError("Period end cannot be before its logged start")
         await data.async_set_last_period_end(log_date)
+        # v0.10.2 (#5): the entity equivalents all reschedule after writing
+        # (time.py's docstring explains why); the services did not, so a
+        # change made from an automation, voice or NFC stayed invisible until
+        # the next accidental wake - up to the 6h heartbeat.
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
 
     hass.services.async_register(
         DOMAIN,
@@ -1753,6 +1905,12 @@ def _async_register_services(hass: HomeAssistant) -> None:
             raise ValueError("Cannot log a dose taken in the future")
         data = _get_entry_data(hass, call.data["config_entry_id"])
         await data.async_log_pill_taken(log_date)
+        # v0.10.2 (#5): the entity equivalents all reschedule after writing
+        # (time.py's docstring explains why); the services did not, so a
+        # change made from an automation, voice or NFC stayed invisible until
+        # the next accidental wake - up to the 6h heartbeat.
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
 
     hass.services.async_register(
         DOMAIN,
@@ -1767,6 +1925,12 @@ def _async_register_services(hass: HomeAssistant) -> None:
             raise ValueError("Cannot start a pack in the future")
         data = _get_entry_data(hass, call.data["config_entry_id"])
         await data.async_start_new_pack(start_date)
+        # v0.10.2 (#5): the entity equivalents all reschedule after writing
+        # (time.py's docstring explains why); the services did not, so a
+        # change made from an automation, voice or NFC stayed invisible until
+        # the next accidental wake - up to the 6h heartbeat.
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
 
     hass.services.async_register(
         DOMAIN,
@@ -1778,6 +1942,12 @@ def _async_register_services(hass: HomeAssistant) -> None:
     async def handle_set_contraception_active(call: ServiceCall) -> None:
         data = _get_entry_data(hass, call.data["config_entry_id"])
         await data.async_set_contraception_active(call.data["active"])
+        # v0.10.2 (#5): the entity equivalents all reschedule after writing
+        # (time.py's docstring explains why); the services did not, so a
+        # change made from an automation, voice or NFC stayed invisible until
+        # the next accidental wake - up to the 6h heartbeat.
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
 
     hass.services.async_register(
         DOMAIN,
