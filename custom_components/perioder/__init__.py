@@ -151,7 +151,7 @@ from .const import (
     SHARED_CALENDAR_CATEGORIES,
     SYMPTOMS,
 )
-from .settings import effective_cycle_length, get_settings
+from .settings import effective_cycle_length, effective_period_duration, get_settings
 from .storage import PerioderData
 from .time_util import local_now, local_today
 

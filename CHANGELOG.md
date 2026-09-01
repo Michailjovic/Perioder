@@ -5,6 +5,22 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/); see `ANALYZA-A-ROADMAP.md`
 section 8 for what the pre-1.0.0 range means for this project specifically.
 
+## [0.10.3] - 2026-09-01
+
+### Fixed
+
+- **`NameError: name 'effective_period_duration' is not defined`, crashing the
+  contraception check and schedule computation on every run.** M8 phase D
+  added `effective_period_duration()` calls to `__init__.py` (the engine's own
+  `pack_state.evaluate()` call sites) but the corresponding
+  `from .settings import ...` line was only updated in `sensor.py`,
+  `calendar.py` and `binary_sensor.py` - never in `__init__.py` itself, where
+  it matters most. `ast.parse()` and the pytest suite both passed throughout
+  M8 because neither checks name resolution across a real Home Assistant
+  import; this is exactly the review gap called out at the time. Added
+  `pyflakes` as a mandatory pre-release check going forward so this class of
+  bug (a used-but-not-imported name) cannot reach a release again.
+
 ## [0.10.2] - 2026-09-01
 
 Every defect found by the v0.10.1 review (`REVIEW-0.10.1.md`). All of these
