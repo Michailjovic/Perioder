@@ -27,7 +27,8 @@
           "pack_start_notify_time": "Čas ranního dotazu (nové balení / perioda)",
           "drift_detection_enabled": "Upozornit, když rozvrh balení zřejmě neodpovídá skutečnosti",
           "watchdog_days": "Dní bez potvrzení, než přijde hlídací upozornění (0 = vypnuto)",
-          "bleed_offset_days": "Předpokládaný počet dní do pauzy, kdy obvykle začíná krvácení"
+          "bleed_offset_days": "Předpokládaný počet dní do pauzy, kdy obvykle začíná krvácení",
+          "owner_dashboard_path": "Cesta k dashboardu ownera (pro otevření karty z upozornění na dodatečné potvrzení)"
         }
       }
     },
@@ -68,7 +69,8 @@
           "pack_start_notify_time": "Čas ranního dotazu (nové balení / perioda)",
           "drift_detection_enabled": "Upozornit, když rozvrh balení zřejmě neodpovídá skutečnosti",
           "watchdog_days": "Dní bez potvrzení, než přijde hlídací upozornění (0 = vypnuto)",
-          "bleed_offset_days": "Předpokládaný počet dní do pauzy, kdy obvykle začíná krvácení"
+          "bleed_offset_days": "Předpokládaný počet dní do pauzy, kdy obvykle začíná krvácení",
+          "owner_dashboard_path": "Cesta k dashboardu ownera (pro otevření karty z upozornění na dodatečné potvrzení)"
         }
       },
       "supporters": {
@@ -227,6 +229,9 @@
       },
       "pack_start_date": {
         "name": "Datum začátku balení antikoncepce"
+      },
+      "log_pill_for_date": {
+        "name": "Zapsat tabletu za den"
       }
     },
     "select": {
@@ -266,6 +271,12 @@
       },
       "log_symptom_mood_change": {
         "name": "Zapsat symptom: změna nálady"
+      },
+      "undo_pill_today": {
+        "name": "Zrušit potvrzení dnešní tablety"
+      },
+      "bought_pack": {
+        "name": "Koupeno nové balení"
       }
     },
     "calendar": {
@@ -294,11 +305,20 @@
     "switch": {
       "pause_notifications": {
         "name": "Pozastavit notifikace"
+      },
+      "skip_current_pack": {
+        "name": "Vynechat toto balení"
+      },
+      "contraception_active": {
+        "name": "Antikoncepce aktivní"
       }
     },
     "number": {
       "pills_in_stock": {
         "name": "Zásoba prášků"
+      },
+      "pill_number_today": {
+        "name": "Kolikátá tableta dnes"
       }
     },
     "time": {

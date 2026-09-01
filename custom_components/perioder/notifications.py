@@ -50,6 +50,8 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.util import slugify
 
 from .const import (
+    ACTION_CATCHUP_ALL_MISSED_PREFIX,
+    ACTION_CATCHUP_ALL_TAKEN_PREFIX,
     ACTION_CONFIRM_PILL_LATE_PREFIX,
     ACTION_CONFIRM_PILL_PREFIX,
     ACTION_NO_PILLS_PREFIX,
@@ -104,6 +106,12 @@ TAG_FERTILITY_WINDOW = "fertility_window"
 # conversation (can fire alongside it) so it gets its own tag.
 TAG_CONVERSATION = "conversation"
 TAG_STOCK_CHECK = "stock_check"
+# M8 phase C (v0.9.40) - the catch-up prompt and the skip-ended notice each
+# get their own tag: neither is part of the ASK_PERIOD/WAIT_RESTART "one
+# open question at a time" conversation, and both can legitimately fire
+# alongside it.
+TAG_CATCHUP = "catchup"
+TAG_SKIP_ENDED = "skip_ended"
 
 
 def notification_tag(entry_id: str, kind: str) -> str:
@@ -224,6 +232,18 @@ def stock_check_actions(entry_id: str) -> list[dict[str, str]]:
     return [
         {"action": f"{ACTION_STOCK_OK_PREFIX}{entry_id}", "title": "Mám"},
         {"action": f"{ACTION_NO_PILLS_PREFIX}{entry_id}", "title": "Nemám"},
+    ]
+
+
+def catchup_actions(entry_id: str) -> list[dict[str, str]]:
+    """M8 phase C (v0.9.40) - the catch-up prompt (PARAMETERS-AND-UI.md
+    4.2b). Tapping the notification BODY (not a button) opens her
+    dashboard instead, for the mixed yes/no case these two buttons can't
+    express - see `data.clickAction` at the call site in __init__.py.
+    """
+    return [
+        {"action": f"{ACTION_CATCHUP_ALL_TAKEN_PREFIX}{entry_id}", "title": "Ano, všechny"},
+        {"action": f"{ACTION_CATCHUP_ALL_MISSED_PREFIX}{entry_id}", "title": "Ne, žádný"},
     ]
 
 

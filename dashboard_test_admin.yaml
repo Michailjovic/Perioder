@@ -81,9 +81,11 @@ cards:
             name: Sledování aktivní
           - entity: number.test_pills_in_stock
             name: Zásoba prášků doma
+          - entity: sensor.test_attention
+            name: "Něco chybí (viz atributy)"
 
       - type: entities
-        title: Ovládání
+        title: "Ovládání a oprava (M8 fáze C, v0.9.40) - vždy viditelné, na jejím dashboardu jen podmíněně"
         entities:
           - entity: date.test_last_period_start
             name: Zapsat začátek periody
@@ -93,6 +95,18 @@ cards:
             name: PMS přebití
           - entity: button.test_confirm_pill_taken
             name: Potvrdit prášek
+          - entity: number.test_pill_number_today
+            name: Kolikátá tableta dnes (počítá pack_start_date zpětně)
+          - entity: date.test_log_pill_for_date
+            name: Zapsat tabletu za konkrétní den
+          - entity: button.test_undo_pill_today
+            name: Zrušit dnešní potvrzení
+          - entity: button.test_bought_pack
+            name: Koupeno nové balení (+pack_size ks)
+          - entity: switch.test_skip_current_pack
+            name: Vynechat toto balení
+          - entity: switch.test_contraception_active
+            name: Sledování antikoncepce zapnuto
           - entity: date.test_pack_start_date
             name: Datum začátku balení (jen korekce/zpětné zapsání)
           - entity: button.test_test_notification
@@ -103,6 +117,15 @@ cards:
             name: Čas denní připomínky
           - entity: select.test_notification_intensity
             name: Intenzita upozornění
+
+      - type: markdown
+        title: "Oprava historických dat (perioder.set_pill_log_range / export_pill_log / undo_pill_taken)"
+        content: >-
+          Volej z Nástroje pro vývojáře > Akce - viz PARAMETERS-AND-UI.md
+          sekce 5 pro postup (nejdřív export_pill_log, pak set_pill_log_range
+          s "cleared" na nedůvěryhodný úsek, nakonec číslo skladu nastavit
+          jednou ručně). `adjust_stock` je default `false` - nikdy
+          nezapočítávej sklad hromadně.
 
       - type: entities
         title: Diagnostika notifikací

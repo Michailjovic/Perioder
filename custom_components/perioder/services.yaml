@@ -323,6 +323,16 @@ update_settings:
           min: 0
           max: 7
           unit_of_measurement: d
+    owner_dashboard_path:
+      name: Owner dashboard path
+      description: >-
+        Lovelace dashboard URL path for the cycle owner's own dashboard
+        (e.g. "perioder-test"), so the catch-up prompt notification can set
+        clickAction and open the card directly. Optional - leave empty for
+        no clickAction.
+      example: "perioder-test"
+      selector:
+        text:
 
 pause_notifications:
   name: Pause notifications
@@ -424,3 +434,96 @@ set_pills_in_stock:
           min: 0
           max: 500
           unit_of_measurement: ks
+
+set_pill_log_range:
+  name: Set pill log range (admin repair)
+  description: >-
+    Bulk-repair a range of pill_log dates for one cycle owner - admin
+    tooling for cleaning up historical noise (e.g. the August 2026 mess -
+    see PARAMETERS-AND-UI.md section 5). Backfilled entries get
+    logged_at: null since they're reconstructions, not observations.
+  fields:
+    config_entry_id:
+      name: Cycle owner
+      description: Which Perioder cycle owner this applies to.
+      required: true
+      selector:
+        config_entry:
+          integration: perioder
+    start_date:
+      name: Start date
+      required: true
+      example: "2026-08-01"
+      selector:
+        date:
+    end_date:
+      name: End date
+      required: true
+      example: "2026-08-21"
+      selector:
+        date:
+    status:
+      name: Status
+      description: >-
+        "cleared" removes the entries entirely (the honest record for days
+        nobody actually knows about) - prefer it over guessing "missed".
+      required: true
+      selector:
+        select:
+          options:
+            - "taken"
+            - "missed"
+            - "cleared"
+    adjust_stock:
+      name: Adjust stock
+      description: >-
+        Defaults to false - bulk-decrementing tablets for one historical
+        correction is almost never intended. Straighten the log first, then
+        set number.*_pills_in_stock once to the real shelf count.
+      default: false
+      selector:
+        boolean:
+
+export_pill_log:
+  name: Export pill log
+  description: >-
+    Write the full contraception pill log to a CSV file under Home
+    Assistant's www/ folder (downloadable at /local/<filename>), with two
+    extra columns computed from the *current* pack_start_date - a wrong
+    pack model shows up as a column mismatch. A persistent notification
+    with the resulting path is created when it's done.
+  fields:
+    config_entry_id:
+      name: Cycle owner
+      description: Which Perioder cycle owner this applies to.
+      required: true
+      selector:
+        config_entry:
+          integration: perioder
+    filename:
+      name: Filename
+      description: Defaults to "perioder_<name>_pill_log.csv" if omitted.
+      example: "pill_log.csv"
+      selector:
+        text:
+
+undo_pill_taken:
+  name: Undo pill taken
+  description: >-
+    Delete a single day's pill_log entry and give the stock decrement back
+    if it was "taken". Defaults to today if date is omitted. Also backs
+    button.*_undo_pill_today.
+  fields:
+    config_entry_id:
+      name: Cycle owner
+      description: Which Perioder cycle owner this applies to.
+      required: true
+      selector:
+        config_entry:
+          integration: perioder
+    date:
+      name: Date
+      description: Optional - defaults to today.
+      example: "2026-08-29"
+      selector:
+        date:

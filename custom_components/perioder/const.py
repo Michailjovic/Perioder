@@ -53,6 +53,14 @@ CONF_LOW_STOCK_THRESHOLD = "low_stock_threshold"
 # Config / options keys - notification intensity (v0.9.20)
 CONF_NOTIFICATION_INTENSITY = "notification_intensity"
 
+# Config / options keys - M8 phase C (v0.9.40) - where her own dashboard
+# view lives, so the catch-up prompt notification (section 4.2b) can set
+# `data.clickAction` and open the card directly instead of only offering
+# the two "all yes"/"all no" buttons for what is often a mixed answer.
+# Optional; empty means no clickAction is set (existing behaviour, just no
+# tap-to-open).
+CONF_OWNER_DASHBOARD_PATH = "owner_dashboard_path"
+
 # Config / options keys - debug trace on/off (v0.9.27) - the persistent_
 # notification + sensor.*_notification_debug that _async_update_debug_trace()
 # (see __init__.py) writes after every check. Default stays on: it's what
@@ -84,6 +92,7 @@ DEFAULT_PACK_START_NOTIFY_TIME = "09:00:00"
 DEFAULT_DRIFT_DETECTION_ENABLED = True
 DEFAULT_WATCHDOG_DAYS = 3  # 0 disables
 DEFAULT_BLEED_OFFSET_DAYS = 2
+DEFAULT_OWNER_DASHBOARD_PATH = ""
 
 # How pushy the daily reminder + its escalation should be on the owner's
 # phone (v0.9.20) - only these two notifications; not supporters, not the
@@ -198,6 +207,9 @@ ACTION_STILL_PERIOD_PREFIX = "PERIODER_STILL_PERIOD_"
 ACTION_NO_PILLS_PREFIX = "PERIODER_NO_PILLS_"
 ACTION_CONFIRM_PILL_LATE_PREFIX = "PERIODER_CONFIRM_PILL_LATE_"
 ACTION_STOCK_OK_PREFIX = "PERIODER_STOCK_OK_"
+# M8 phase C (v0.9.40) - the catch-up prompt (PARAMETERS-AND-UI.md 4.2b).
+ACTION_CATCHUP_ALL_TAKEN_PREFIX = "PERIODER_CATCHUP_ALL_TAKEN_"
+ACTION_CATCHUP_ALL_MISSED_PREFIX = "PERIODER_CATCHUP_ALL_MISSED_"
 EVENT_MOBILE_APP_NOTIFICATION_ACTION = "mobile_app_notification_action"
 
 # Common symptoms for perioder.log_symptom (M2+).

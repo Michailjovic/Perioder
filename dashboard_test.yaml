@@ -116,6 +116,79 @@ cards:
       - type: markdown
         content: "### 💜 Jak se dnes cítíš? (podrž pro zapsání)"
 
+      # M8 phase C (v0.9.40) - "Něco chybí" section (PARAMETERS-AND-UI.md
+      # section 3): hidden entirely on a normal day, only sensor.*_attention
+      # (M8 phase A) and the correction controls it points at live here -
+      # never on the always-visible part of the card above.
+      - type: conditional
+        conditions:
+          - condition: numeric_state
+            entity: sensor.test_attention
+            above: 0
+        card:
+          type: markdown
+          content: >-
+            ### ⚠️ Něco chybí ({{ states('sensor.test_attention') }})
+
+            {% for item in state_attr('sensor.test_attention', 'items') or [] %}
+            - {{ item.message }} _{{ item.fix_hint }}_
+            {% endfor %}
+
+      - type: conditional
+        conditions:
+          - condition: numeric_state
+            entity: sensor.test_attention
+            above: 0
+        card:
+          type: vertical-stack
+          cards:
+            - type: horizontal-stack
+              cards:
+                - type: tile
+                  entity: number.test_pill_number_today
+                  name: Kolikátá tableta dnes
+                  icon: mdi:pill
+                  color: amber
+                - type: tile
+                  entity: date.test_log_pill_for_date
+                  name: Zapsat tabletu za den
+                  icon: mdi:calendar-check
+                  color: amber
+            - type: horizontal-stack
+              cards:
+                - type: tile
+                  entity: button.test_undo_pill_today
+                  name: Zrušit dnešní potvrzení
+                  icon: mdi:undo
+                  color: grey
+                  tap_action:
+                    action: none
+                  hold_action:
+                    action: perform-action
+                    perform_action: button.press
+                    target:
+                      entity_id: button.test_undo_pill_today
+                - type: tile
+                  entity: button.test_bought_pack
+                  name: Koupeno nové balení
+                  icon: mdi:package-variant-closed-plus
+                  color: green
+                  tap_action:
+                    action: none
+                  hold_action:
+                    action: perform-action
+                    perform_action: button.press
+                    target:
+                      entity_id: button.test_bought_pack
+            - type: tile
+              entity: switch.test_skip_current_pack
+              name: Vynechat toto balení
+              icon: mdi:skip-next-circle-outline
+              color: grey
+
+      - type: markdown
+        content: "### 💜 Jak se dnes cítíš? (podrž pro zapsání)"
+
       - type: horizontal-stack
         cards:
           - type: tile

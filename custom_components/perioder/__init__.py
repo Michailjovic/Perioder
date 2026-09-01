@@ -97,6 +97,8 @@ from . import pack_state
 from . import pill_math as pm
 from .frontend import JSModuleRegistration
 from .const import (
+    ACTION_CATCHUP_ALL_MISSED_PREFIX,
+    ACTION_CATCHUP_ALL_TAKEN_PREFIX,
     ACTION_CONFIRM_PILL_LATE_PREFIX,
     ACTION_CONFIRM_PILL_PREFIX,
     ACTION_NO_PILLS_PREFIX,
@@ -121,6 +123,7 @@ from .const import (
     CONF_GOAL,
     CONF_LOW_STOCK_THRESHOLD,
     CONF_NOTIFICATION_INTENSITY,
+    CONF_OWNER_DASHBOARD_PATH,
     CONF_OWNER_NOTIFY_DEVICE,
     CONF_PACK_SIZE,
     CONF_PACK_START_NOTIFY_TIME,
@@ -171,6 +174,9 @@ SERVICE_PAUSE_NOTIFICATIONS = "pause_notifications"
 SERVICE_LOG_SYMPTOM = "log_symptom"
 SERVICE_EXPORT_SYMPTOM_LOG = "export_symptom_log"
 SERVICE_SET_PILLS_IN_STOCK = "set_pills_in_stock"
+SERVICE_SET_PILL_LOG_RANGE = "set_pill_log_range"
+SERVICE_EXPORT_PILL_LOG = "export_pill_log"
+SERVICE_UNDO_PILL_TAKEN = "undo_pill_taken"
 
 _PMS_OVERRIDE_VALUES = {"auto": None, "active": True, "inactive": False}
 _ALL_SERVICES = (
@@ -185,6 +191,9 @@ _ALL_SERVICES = (
     SERVICE_LOG_SYMPTOM,
     SERVICE_EXPORT_SYMPTOM_LOG,
     SERVICE_SET_PILLS_IN_STOCK,
+    SERVICE_SET_PILL_LOG_RANGE,
+    SERVICE_EXPORT_PILL_LOG,
+    SERVICE_UNDO_PILL_TAKEN,
 )
 
 _ENTRY_TARGET_SCHEMA = {
@@ -529,6 +538,45 @@ async def _async_handle_notification_action(hass: HomeAssistant, event: Event) -
         # again until the next cycle regardless of the tap.
         if data.async_request_reschedule is not None:
             await data.async_request_reschedule()
+        return
+
+    if action.startswith(ACTION_CATCHUP_ALL_TAKEN_PREFIX) or action.startswith(ACTION_CATCHUP_ALL_MISSED_PREFIX):
+        # M8 phase C (v0.9.40) - PARAMETERS-AND-UI.md 4.2b. Re-derive the
+        # unconfirmed days fresh at tap time rather than trusting whatever
+        # the notification text said when it was sent (same "never apply a
+        # stale computation" spirit as increment D's drift re-assessment) -
+        # a day may already have been individually resolved via the
+        # dashboard by the time she taps one of these two buttons.
+        all_taken = action.startswith(ACTION_CATCHUP_ALL_TAKEN_PREFIX)
+        prefix = ACTION_CATCHUP_ALL_TAKEN_PREFIX if all_taken else ACTION_CATCHUP_ALL_MISSED_PREFIX
+        entry_id = action[len(prefix):]
+        data = hass.data.get(DOMAIN, {}).get(entry_id)
+        entry = hass.config_entries.async_get_entry(entry_id)
+        if data is None or entry is None:
+            return
+        settings = get_settings(entry)
+        contraception = data.contraception
+        pack_start_raw = contraception.get("pack_start_date")
+        if pack_start_raw is None:
+            return
+        unconfirmed = _unconfirmed_pill_days(
+            contraception,
+            dt_date.fromisoformat(pack_start_raw),
+            settings[CONF_PACK_SIZE],
+            settings[CONF_PAUSE_DAYS],
+            local_today(),
+        )
+        for log_date in unconfirmed:
+            if all_taken:
+                await data.async_log_pill_taken(log_date)
+            else:
+                await data.async_log_pill_missed(log_date)
+        await notifications.async_clear_owner_notification(
+            hass, entry, notifications.notification_tag(entry_id, notifications.TAG_CATCHUP)
+        )
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
+        return
 
 
 def _next_local_midnight(now: datetime) -> datetime:
@@ -749,6 +797,49 @@ async def _async_update_debug_trace(
         _LOGGER.exception("Perioder: could not update debug persistent_notification for '%s'", entry.title)
 
 
+def _unconfirmed_pill_days(
+    contraception: dict, pack_start: dt_date, pack_size: int, pause_days: int, today: dt_date
+) -> list[dt_date]:
+    """M8 phase C (v0.9.40, PARAMETERS-AND-UI.md 4.1) - every pill day up to
+    (not including) today, within the current `pack_size + pause_days`
+    window, whose `pill_log` status is not "taken". Bounded the same way
+    D1's scan window is bounded (pack_state.assess_drift()) - never widen
+    this past the current cycle, or the August 2026 historical mess
+    generates endless false catch-up prompts once it's corrected (landmine
+    4/5.5). `missed` is the usual case here, not the exception - the
+    escalation already writes it at first crossing - so this deliberately
+    does NOT special-case "no entry at all" vs. "logged as missed".
+    """
+    total = pm.pack_cycle_length(pack_size, pause_days)
+    pill_log = contraception["pill_log"]
+    window_start = today - timedelta(days=total - 1)
+    unconfirmed: list[dt_date] = []
+    day = window_start
+    while day < today:
+        day_in_pack = pm.day_in_pack(pack_start, day, pack_size, pause_days)
+        if pm.is_pill_day(day_in_pack, pack_size):
+            entry_log = pill_log.get(day.isoformat())
+            if entry_log is None or entry_log.get("status") != "taken":
+                unconfirmed.append(day)
+        day += timedelta(days=1)
+    return unconfirmed
+
+
+def _format_czech_date_list(dates: list[dt_date]) -> str:
+    """"29., 30. a 31. 8." - PARAMETERS-AND-UI.md 4.2's exact wording shape.
+
+    Builds this with plain `%d`/`%m` + `int(...)` rather than the
+    platform-specific `%-d`/`%-m` (or `%e`) strftime flags - those aren't
+    available on Windows' C runtime, which is where this integration
+    actually runs (Michael's HA install).
+    """
+    formatted = [f"{d.day}." for d in dates[:-1]]
+    last = f"{dates[-1].day}. {dates[-1].month}."
+    if not formatted:
+        return last
+    return ", ".join(formatted) + f" a {last}"
+
+
 def _pack_state_debug_suffix(entry: ConfigEntry, data: PerioderData) -> str:
     """M8, A8 - extend the debug trace to name the pack's phase, the open
     conversation, every active blocker, and whether drift is suspected -
@@ -950,6 +1041,50 @@ async def _async_check_contraception_notifications(
         )
         await data.async_mark_stock_check_notified(current_cycle_start)
         side_notes.append("odeslán dotaz na zásobu pro nové platíčko")
+
+    # -- M8 phase C: skip-ended notice ---------------------------------------
+    # The moment a skipped pack's cycle rolls over into a new one (the
+    # switch has "self-cleared" - see pack_state.py's `skipped` check and
+    # switch.py's `SkipCurrentPackSwitch`), say so once before the ordinary
+    # pack-start/reminder flow below (NOTIFICATION-LOGIC-PLAN.md 6.5).
+    if (
+        state.day == 1
+        and contraception.get("skip_pack_for") is not None
+        and contraception["skip_pack_for"] != current_cycle_start
+        and notif_state.get("pack_start_notified_for") != current_cycle_start
+    ):
+        await notifications.async_notify_owner(
+            hass,
+            entry,
+            "💊 Nové platíčko",
+            "Nové balení začíná, vynechání skončilo.",
+            perioder_data=data,
+        )
+        await data.async_mark_pack_start_notified(current_cycle_start)
+        side_notes.append("odeslána zpráva o konci vynechání balení")
+
+    # -- M8 phase C: catch-up prompt (PARAMETERS-AND-UI.md 4.2b) -------------
+    if state.phase != pack_state.PHASE_SKIPPED:
+        unconfirmed = _unconfirmed_pill_days(contraception, pack_start, pack_size, pause_days, today)
+        if len(unconfirmed) >= 2 and notif_state.get("catchup_notified_for") != unconfirmed[-1].isoformat():
+            dashboard_path = settings.get(CONF_OWNER_DASHBOARD_PATH)
+            catchup_data = {
+                "actions": notifications.catchup_actions(entry.entry_id),
+                "tag": notifications.notification_tag(entry.entry_id, notifications.TAG_CATCHUP),
+                "group": notifications.NOTIFICATION_GROUP,
+            }
+            if dashboard_path:
+                catchup_data["clickAction"] = dashboard_path
+            await notifications.async_notify_owner(
+                hass,
+                entry,
+                "💊 Chybí potvrzení",
+                f"Chybí potvrzení za {_format_czech_date_list(unconfirmed)}. Vzala jsi je?",
+                data=catchup_data,
+                perioder_data=data,
+            )
+            await data.async_mark_catchup_notified(unconfirmed[-1].isoformat())
+            side_notes.append("odeslán dotaz na dodatečné potvrzení tablet")
 
     prefix = (", ".join(side_notes) + "; ") if side_notes else ""
 
@@ -1431,6 +1566,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 vol.Optional(CONF_DRIFT_DETECTION_ENABLED): cv.boolean,
                 vol.Optional(CONF_WATCHDOG_DAYS): vol.All(vol.Coerce(int), vol.Range(min=0, max=14)),
                 vol.Optional(CONF_BLEED_OFFSET_DAYS): vol.All(vol.Coerce(int), vol.Range(min=0, max=7)),
+                vol.Optional(CONF_OWNER_DASHBOARD_PATH): cv.string,
             }
         ),
     )
@@ -1513,4 +1649,116 @@ def _async_register_services(hass: HomeAssistant) -> None:
         schema=vol.Schema(
             {**_ENTRY_TARGET_SCHEMA, vol.Required("value"): vol.All(vol.Coerce(int), vol.Range(min=0, max=500))}
         ),
+    )
+
+    async def handle_set_pill_log_range(call: ServiceCall) -> None:
+        """M8 phase C (v0.9.40, PARAMETERS-AND-UI.md 5.1) - admin bulk
+        repair of a date range. See storage.py's `async_set_pill_log_range()`
+        for the actual semantics (adjust_stock default, logged_at: None,
+        the "cleared" status).
+        """
+        start_date = call.data["start_date"]
+        end_date = call.data["end_date"]
+        if end_date < start_date:
+            raise ValueError("end_date must not be before start_date")
+        if end_date > local_today():
+            raise ValueError("Cannot repair a range into the future")
+        if (end_date - start_date).days > 120:
+            raise ValueError("Range too long (max ~120 days) - split into smaller calls")
+        data = _get_entry_data(hass, call.data["config_entry_id"])
+        await data.async_set_pill_log_range(
+            start_date, end_date, call.data["status"], call.data.get("adjust_stock", False)
+        )
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SET_PILL_LOG_RANGE,
+        handle_set_pill_log_range,
+        schema=vol.Schema(
+            {
+                **_ENTRY_TARGET_SCHEMA,
+                vol.Required("start_date"): cv.date,
+                vol.Required("end_date"): cv.date,
+                vol.Required("status"): vol.In(["taken", "missed", "cleared"]),
+                vol.Optional("adjust_stock", default=False): cv.boolean,
+            }
+        ),
+    )
+
+    async def handle_export_pill_log(call: ServiceCall) -> None:
+        """M8 phase C (v0.9.40, PARAMETERS-AND-UI.md 5.2) - same shape as
+        `export_symptom_log`, plus two columns computed at export time from
+        the *current* `pack_start_date` - a wrong pack model shows up as a
+        column mismatch instead of something to reason out by hand.
+        """
+        entry = _get_entry(hass, call.data["config_entry_id"])
+        data = _get_entry_data(hass, call.data["config_entry_id"])
+        contraception = data.contraception
+        pack_start_raw = contraception.get("pack_start_date")
+        pack_start = dt_date.fromisoformat(pack_start_raw) if pack_start_raw else None
+        settings = get_settings(entry)
+        pack_size = settings[CONF_PACK_SIZE]
+        pause_days = settings[CONF_PAUSE_DAYS]
+        rows = []
+        for log_date_str, entry_data in sorted(contraception["pill_log"].items()):
+            row = {
+                "date": log_date_str,
+                "status": entry_data.get("status"),
+                "logged_at": entry_data.get("logged_at"),
+                "modelled_day_in_pack": "",
+                "modelled_is_pill_day": "",
+            }
+            if pack_start is not None:
+                log_date = dt_date.fromisoformat(log_date_str)
+                modelled_day = pm.day_in_pack(pack_start, log_date, pack_size, pause_days)
+                row["modelled_day_in_pack"] = modelled_day
+                row["modelled_is_pill_day"] = pm.is_pill_day(modelled_day, pack_size)
+            rows.append(row)
+        filename = call.data.get("filename") or f"perioder_{slugify(entry.title)}_pill_log.csv"
+        if not filename.endswith(".csv"):
+            filename += ".csv"
+
+        def _write_csv() -> None:
+            www_dir = Path(hass.config.path("www"))
+            www_dir.mkdir(parents=True, exist_ok=True)
+            with (www_dir / filename).open("w", newline="", encoding="utf-8") as csv_file:
+                writer = csv.DictWriter(
+                    csv_file,
+                    fieldnames=["date", "status", "logged_at", "modelled_day_in_pack", "modelled_is_pill_day"],
+                )
+                writer.writeheader()
+                writer.writerows(rows)
+
+        await hass.async_add_executor_job(_write_csv)
+        await hass.services.async_call(
+            "persistent_notification",
+            "create",
+            {
+                "title": "Perioder - export pill logu",
+                "message": f"Export hotový: `/local/{filename}` ({len(rows)} záznamů).",
+                "notification_id": f"perioder_export_pill_log_{entry.entry_id}",
+            },
+        )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_EXPORT_PILL_LOG,
+        handle_export_pill_log,
+        schema=vol.Schema({**_ENTRY_TARGET_SCHEMA, vol.Optional("filename"): cv.string}),
+    )
+
+    async def handle_undo_pill_taken(call: ServiceCall) -> None:
+        log_date = call.data.get("date", local_today())
+        data = _get_entry_data(hass, call.data["config_entry_id"])
+        await data.async_undo_pill_taken(log_date)
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_UNDO_PILL_TAKEN,
+        handle_undo_pill_taken,
+        schema=vol.Schema({**_ENTRY_TARGET_SCHEMA, vol.Optional("date"): cv.date}),
     )

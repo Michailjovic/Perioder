@@ -27,7 +27,8 @@
           "pack_start_notify_time": "Morning check-in time (new pack / period questions)",
           "drift_detection_enabled": "Warn when the pack schedule seems to have drifted",
           "watchdog_days": "Days with no confirmation before the watchdog notice (0 disables)",
-          "bleed_offset_days": "Assumed days into the pause before bleeding typically starts"
+          "bleed_offset_days": "Assumed days into the pause before bleeding typically starts",
+          "owner_dashboard_path": "Owner dashboard path (for the catch-up notification's tap-to-open)"
         }
       }
     },
@@ -68,7 +69,8 @@
           "pack_start_notify_time": "Morning check-in time (new pack / period questions)",
           "drift_detection_enabled": "Warn when the pack schedule seems to have drifted",
           "watchdog_days": "Days with no confirmation before the watchdog notice (0 disables)",
-          "bleed_offset_days": "Assumed days into the pause before bleeding typically starts"
+          "bleed_offset_days": "Assumed days into the pause before bleeding typically starts",
+          "owner_dashboard_path": "Owner dashboard path (for the catch-up notification's tap-to-open)"
         }
       },
       "supporters": {
@@ -227,6 +229,9 @@
       },
       "pack_start_date": {
         "name": "Contraception pack start date"
+      },
+      "log_pill_for_date": {
+        "name": "Log pill for date"
       }
     },
     "select": {
@@ -266,6 +271,12 @@
       },
       "log_symptom_mood_change": {
         "name": "Log symptom: mood change"
+      },
+      "undo_pill_today": {
+        "name": "Undo pill taken today"
+      },
+      "bought_pack": {
+        "name": "Bought a new pack"
       }
     },
     "calendar": {
@@ -294,11 +305,20 @@
     "switch": {
       "pause_notifications": {
         "name": "Pause notifications"
+      },
+      "skip_current_pack": {
+        "name": "Skip current pack"
+      },
+      "contraception_active": {
+        "name": "Contraception active"
       }
     },
     "number": {
       "pills_in_stock": {
         "name": "Pills in stock"
+      },
+      "pill_number_today": {
+        "name": "Pill number today"
       }
     },
     "time": {

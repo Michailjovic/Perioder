@@ -13,7 +13,7 @@ contraception pack state, and symptom history. One Store per config entry
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, TypedDict, cast
 
 from homeassistant.core import HomeAssistant
@@ -48,6 +48,13 @@ class ContraceptionState(TypedDict):
     # keeps being asked for as many days as it takes, even once the raw
     # pack math has silently moved on to what it thinks is a new pack.
     awaiting_restart: bool
+    # M8 phase C (v0.9.40) - the last date confirmed via
+    # date.*_log_pill_for_date specifically, so that entity can read back
+    # "the last thing I picked" the way every other settable entity does -
+    # NOT the same as "the most recent taken pill_log entry" (that's also
+    # written by the ordinary daily confirm button/actions, which aren't
+    # this control).
+    last_logged_for_date: str | None
 
 
 class NotificationState(TypedDict):
@@ -87,6 +94,11 @@ class NotificationState(TypedDict):
     long_pause_notified_for: str | None
     watchdog_notified_on: str | None  # ISO date
     notify_failures: int  # consecutive failed owner notify.mobile_app_* sends - invariant I5
+    # M8 phase C (v0.9.40) - the catch-up prompt (PARAMETERS-AND-UI.md 4.2b),
+    # dedup-keyed to the newest unconfirmed pill day it covers (like
+    # restock_notified_for, this moves forward on its own as days get
+    # confirmed/cleared, so a fresh gap always re-triggers it).
+    catchup_notified_for: str | None
 
 
 class PerioderStorageData(TypedDict):
@@ -115,6 +127,7 @@ def _default_contraception() -> ContraceptionState:
         "pill_log": {},
         "skip_pack_for": None,
         "awaiting_restart": False,
+        "last_logged_for_date": None,
     }
 
 
@@ -139,6 +152,7 @@ def _default_notifications() -> NotificationState:
         "long_pause_notified_for": None,
         "watchdog_notified_on": None,
         "notify_failures": 0,
+        "catchup_notified_for": None,
     }
 
 
@@ -348,6 +362,20 @@ class PerioderData:
             self.data["contraception"]["awaiting_restart"] = value
             await self.async_save()
 
+    async def async_set_skip_pack_for(self, cycle_key: str | None) -> None:
+        """`switch.*_skip_current_pack` (M8 phase C, NOTIFICATION-LOGIC-PLAN.md
+        6.5) - `cycle_key` is `pill_math.current_pack_start(...).isoformat()`
+        for the cycle being skipped, never a plain bool, so the switch
+        self-clears the moment the pack cycle rolls over (the stored value
+        just stops matching the new cycle's own key - see
+        `pack_state.evaluate()`'s `skipped` check). Turning the switch back
+        off explicitly (mid-cycle, changing her mind) passes `None` here
+        directly, same effect.
+        """
+        if self.data:
+            self.data["contraception"]["skip_pack_for"] = cycle_key
+            await self.async_save()
+
     async def async_log_pill_taken(self, log_date: date) -> None:
         """Confirm a dose taken - and, the first time for this date, take one
         tablet off `pills_in_stock` (v0.8.0). Re-confirming the same date
@@ -394,6 +422,78 @@ class PerioderData:
                 "logged_at": local_now().isoformat(),
             }
             await self.async_save()
+
+    async def async_undo_pill_taken(self, log_date: date) -> None:
+        """M8 phase C (v0.9.40, PARAMETERS-AND-UI.md 4.4) - delete a
+        `pill_log` entry entirely and give the stock decrement back if it
+        was "taken" (a "missed" entry never touched stock, so undoing one
+        of those is a plain delete). Backs both `button.*_undo_pill_today`
+        and `perioder.undo_pill_taken`. A no-op if nothing was logged for
+        that date.
+        """
+        if not self.data:
+            return
+        entry = self.data["contraception"]["pill_log"].pop(log_date.isoformat(), None)
+        if entry is not None and entry.get("status") == "taken":
+            self.data["pills_in_stock"] = self.data.get("pills_in_stock", 0) + 1
+        await self.async_save()
+
+    async def async_set_last_logged_for_date(self, value: date) -> None:
+        """Bookkeeping only for `date.*_log_pill_for_date`'s own read-back -
+        see `ContraceptionState.last_logged_for_date`'s docstring.
+        """
+        if self.data:
+            self.data["contraception"]["last_logged_for_date"] = value.isoformat()
+            await self.async_save()
+
+    async def async_set_pill_log_range(
+        self, start_date: date, end_date: date, status: str, adjust_stock: bool = False
+    ) -> None:
+        """`perioder.set_pill_log_range` (M8 phase C, PARAMETERS-AND-UI.md
+        5.1) - admin bulk repair of a date range, inclusive on both ends.
+
+        `status` is "taken" / "missed" / "cleared" - "cleared" removes the
+        entries entirely rather than guessing, the honest record for days
+        nobody actually knows about (see the service docs). Every
+        taken/missed entry written here gets `logged_at: None` - these are
+        reconstructions, not observations, and `pill_math.delay_minutes()`
+        must never invent a delay for one (audited: `sensor.py`'s
+        `ContraceptionStatusSensor.extra_state_attributes` and `calendar.py`
+        both already guard on `logged_at` being `None`).
+
+        `adjust_stock` defaults to `False` - only touches
+        `pills_in_stock` for the *transition* into/out of "taken" for each
+        date (idempotent, same reasoning as `async_log_pill_taken()`), never
+        a blanket decrement across the whole range. Bulk-correcting 21
+        tablets because of one historical fix is almost never intended
+        (PARAMETERS-AND-UI.md 5.1) - the admin sets the real shelf count
+        separately via `number.*_pills_in_stock` afterwards.
+        """
+        if not self.data:
+            return
+        pill_log = self.data["contraception"]["pill_log"]
+        stock_delta = 0
+        day = start_date
+        while day <= end_date:
+            key = day.isoformat()
+            previous = pill_log.get(key)
+            was_taken = previous is not None and previous.get("status") == "taken"
+            if status == "cleared":
+                if key in pill_log:
+                    del pill_log[key]
+                if adjust_stock and was_taken:
+                    stock_delta += 1
+            else:
+                pill_log[key] = {"status": status, "logged_at": None}
+                is_taken = status == "taken"
+                if adjust_stock and is_taken and not was_taken:
+                    stock_delta -= 1
+                elif adjust_stock and not is_taken and was_taken:
+                    stock_delta += 1
+            day += timedelta(days=1)
+        if stock_delta:
+            self.data["pills_in_stock"] = max(0, self.data.get("pills_in_stock", 0) + stock_delta)
+        await self.async_save()
 
     # -- pill stock (v0.8.0) --------------------------------------------------
 
@@ -525,6 +625,25 @@ class PerioderData:
         """
         if self.data:
             self.data["notifications"]["stock_check_notified_for"] = cycle_start_date
+            await self.async_save()
+
+    async def async_mark_pack_start_notified(self, cycle_start_date: str) -> None:
+        """M8 phase C (v0.9.40) - the one-shot "Nové balení začíná, vynechání
+        skončilo." notice sent the moment a skipped pack's cycle rolls over
+        into a new one (NOTIFICATION-LOGIC-PLAN.md 6.5). Keyed to the new
+        cycle's own start date, same `current_pack_start()` pattern as
+        every other per-cycle dedup here.
+        """
+        if self.data:
+            self.data["notifications"]["pack_start_notified_for"] = cycle_start_date
+            await self.async_save()
+
+    async def async_mark_catchup_notified(self, newest_unconfirmed_date: str) -> None:
+        """M8 phase C (v0.9.40) - the catch-up prompt (PARAMETERS-AND-UI.md
+        4.2b), dedup-keyed to the newest unconfirmed pill day it covers.
+        """
+        if self.data:
+            self.data["notifications"]["catchup_notified_for"] = newest_unconfirmed_date
             await self.async_save()
 
     async def async_mark_notify_result(self, success: bool) -> None:

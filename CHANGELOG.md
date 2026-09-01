@@ -5,6 +5,59 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/); see `ANALYZA-A-ROADMAP.md`
 section 8 for what the pre-1.0.0 range means for this project specifically.
 
+## [0.9.40] - 2026-09-01
+
+### Added
+
+- M8 phase C (see `IMPLEMENTATION-BRIEF.md` section "Increment C", and
+  `PARAMETERS-AND-UI.md` sections 4-5) - correction and repair tooling, so
+  a wrong `pack_start_date`/`pill_log` is never something only a service
+  call from Developer Tools can fix.
+  - `number.*_pill_number_today` - "Kolikátou tabletu z platíčka dnes
+    bereš?" (range `1..pack_size`). Setting it computes
+    `pack_start_date = today - (n - 1)` and activates tracking - asks a
+    counting question about the blister she's physically holding instead
+    of a memory question about which date the pack started, the exact
+    mistake that caused the 2026-08-31 incident. Reads back the model's
+    current belief (self-checking).
+  - `date.*_log_pill_for_date` - retroactive single-day confirmation, any
+    day up to one full pack+pause cycle back. Deliberately does not reject
+    a date the model calls a pause day - a confirmed dose there is drift
+    signal D1, the strongest evidence the model itself is wrong.
+  - `button.*_undo_pill_today` / `perioder.undo_pill_taken` - deletes a
+    day's `pill_log` entry and gives the stock decrement back; "confirmed
+    by mistake" had no route back at all before this.
+  - `button.*_bought_pack` - `pills_in_stock += pack_size` in one tap.
+  - `switch.*_skip_current_pack` - backed by `contraception.skip_pack_for`
+    holding the cycle's own key, not a plain bool, so it self-clears the
+    moment the cycle rolls over. While on: no reminders/escalation/restock/
+    stock-check, and (already true since `pack_state.py`'s `PHASE_SKIPPED`
+    blocker) no `missed` entries written - cycle/period/PMS/fertility
+    tracking continue unchanged. The cycle rolling over out of a skip now
+    sends "Nové balení začíná, vynechání skončilo." once, before the
+    ordinary pack-start reminder.
+  - `switch.*_contraception_active` - the existing
+    `perioder.set_contraception_active` service, now also reachable as a
+    switch from her own dashboard.
+  - Catch-up prompt: once two or more pill days in the current
+    `pack_size + pause_days` window are not `taken` and the most recent is
+    yesterday or earlier, ask once ("Chybí potvrzení za {dates}. Vzala jsi
+    je?", `[Ano, všechny]` / `[Ne, žádný]`) - re-derived fresh at tap time,
+    not from whatever the notification said when it was sent. New optional
+    setting `owner_dashboard_path` lets the notification's tap-to-open
+    (`clickAction`) reach her dashboard directly, for the mixed yes/no case
+    the two buttons can't express.
+  - Three admin repair services: `perioder.set_pill_log_range` (bulk
+    taken/missed/cleared over a date range, `logged_at: null` on every
+    backfilled entry, `adjust_stock` defaulting to `false`),
+    `perioder.export_pill_log` (CSV with the modelled day-in-pack/is-pill-
+    day columns computed at export time, so a wrong pack model shows up as
+    a column mismatch), and `perioder.undo_pill_taken`.
+  - `dashboard_test.yaml` gained a conditional "Něco chybí" section (hidden
+    unless `sensor.*_attention` is non-zero) listing every open item plus
+    the correction controls above; `dashboard_test_admin.yaml` shows all of
+    it unconditionally, plus a pointer to the three repair services.
+
 ## [0.9.39] - 2026-09-01
 
 ### Added

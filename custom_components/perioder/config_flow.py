@@ -39,6 +39,7 @@ from .const import (
     CONF_LOW_STOCK_THRESHOLD,
     CONF_NAME,
     CONF_NOTIFICATION_INTENSITY,
+    CONF_OWNER_DASHBOARD_PATH,
     CONF_OWNER_NOTIFY_DEVICE,
     CONF_PACK_SIZE,
     CONF_PACK_START_NOTIFY_TIME,
@@ -61,6 +62,7 @@ from .const import (
     DEFAULT_GOAL,
     DEFAULT_LOW_STOCK_THRESHOLD,
     DEFAULT_NOTIFICATION_INTENSITY,
+    DEFAULT_OWNER_DASHBOARD_PATH,
     DEFAULT_PACK_START_NOTIFY_TIME,
     DEFAULT_PERIOD_DURATION,
     DEFAULT_PERIOD_HEADS_UP_DAYS,
@@ -190,6 +192,10 @@ def _settings_schema(defaults: dict[str, Any]) -> vol.Schema:
             vol.Optional(
                 CONF_BLEED_OFFSET_DAYS, default=defaults.get(CONF_BLEED_OFFSET_DAYS, DEFAULT_BLEED_OFFSET_DAYS)
             ): vol.All(vol.Coerce(int), vol.Range(min=0, max=7)),
+            vol.Optional(
+                CONF_OWNER_DASHBOARD_PATH,
+                default=defaults.get(CONF_OWNER_DASHBOARD_PATH, DEFAULT_OWNER_DASHBOARD_PATH),
+            ): selector.TextSelector(),
         }
     )
 
@@ -260,6 +266,7 @@ class PerioderConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             CONF_DRIFT_DETECTION_ENABLED: DEFAULT_DRIFT_DETECTION_ENABLED,
             CONF_WATCHDOG_DAYS: DEFAULT_WATCHDOG_DAYS,
             CONF_BLEED_OFFSET_DAYS: DEFAULT_BLEED_OFFSET_DAYS,
+            CONF_OWNER_DASHBOARD_PATH: DEFAULT_OWNER_DASHBOARD_PATH,
         }
 
         schema = vol.Schema({vol.Required(CONF_NAME): str}).extend(_settings_schema(defaults).schema)
@@ -305,6 +312,7 @@ class PerioderOptionsFlow(OptionsFlowWithReload):
             self._options.setdefault(CONF_DRIFT_DETECTION_ENABLED, DEFAULT_DRIFT_DETECTION_ENABLED)
             self._options.setdefault(CONF_WATCHDOG_DAYS, DEFAULT_WATCHDOG_DAYS)
             self._options.setdefault(CONF_BLEED_OFFSET_DAYS, DEFAULT_BLEED_OFFSET_DAYS)
+            self._options.setdefault(CONF_OWNER_DASHBOARD_PATH, DEFAULT_OWNER_DASHBOARD_PATH)
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         self._ensure_working_copy()

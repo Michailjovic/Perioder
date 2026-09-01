@@ -28,6 +28,13 @@
   device fails *silently* on the push side (see notifications.py's
   `async_notify_owner()`/`async_send_to_device()` - by design, one
   supporter's bad notify target shouldn't raise and block anything else).
+- "Undo pill taken today" (M8, v0.9.40): deletes today's `pill_log` entry
+  and gives the stock decrement back - "confirmed by mistake" had no route
+  back at all before this (PARAMETERS-AND-UI.md 4.4).
+- "Bought a new pack" (M8, v0.9.40): `pills_in_stock += pack_size` in one
+  tap, for the common "just bought more, don't want to count/type the
+  total" case - `number.*_pills_in_stock` still exists for setting an
+  exact count.
 - One "Log symptom: <x>" button per entry in `const.SYMPTOMS` (M5) - the
   "rychlé akce ... log symptomu" quick action from
   ANALYZA-A-ROADMAP.md section 2.9, logging via the same storage method as
@@ -46,7 +53,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import slugify
 
 from . import notifications
-from .const import CONF_OWNER_NOTIFY_DEVICE, DOMAIN, SYMPTOMS
+from .const import CONF_OWNER_NOTIFY_DEVICE, CONF_PACK_SIZE, DOMAIN, SYMPTOMS
 from .settings import get_settings
 from .storage import PerioderData
 from .time_util import local_now, local_today
@@ -59,6 +66,8 @@ async def async_setup_entry(
     data: PerioderData = hass.data[DOMAIN][entry.entry_id]
     entities: list[ButtonEntity] = [
         ConfirmPillTakenButton(entry, data),
+        UndoPillTodayButton(entry, data),
+        BoughtPackButton(entry, data),
         TestNotificationButton(entry),
     ]
     entities.extend(LogSymptomButton(entry, data, symptom) for symptom in SYMPTOMS)
@@ -151,6 +160,57 @@ class ConfirmPillTakenButton(ButtonEntity):
         # today's reminder/escalation, and neither should wait for the (now
         # much coarser) _HEARTBEAT ceiling. Same pattern switch.py/select.py/
         # time.py already use for their own settings.
+        if self._data.async_request_reschedule is not None:
+            await self._data.async_request_reschedule()
+
+
+class UndoPillTodayButton(ButtonEntity):
+    """Pressing this deletes today's `pill_log` entry (if any) and gives the
+    stock decrement back if it was "taken" - see storage.py's
+    `async_undo_pill_taken()` (M8, v0.9.40, PARAMETERS-AND-UI.md 4.4).
+    """
+
+    _attr_has_entity_name = True
+
+    def __init__(self, entry: ConfigEntry, data: PerioderData) -> None:
+        self._data = data
+        self._attr_translation_key = "undo_pill_today"
+        self.entity_id = f"button.{slugify(entry.title)}_undo_pill_today"
+        self._attr_unique_id = f"{entry.entry_id}_undo_pill_today"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name=entry.title,
+            manufacturer="Perioder",
+        )
+
+    async def async_press(self) -> None:
+        await self._data.async_undo_pill_taken(local_today())
+        if self._data.async_request_reschedule is not None:
+            await self._data.async_request_reschedule()
+
+
+class BoughtPackButton(ButtonEntity):
+    """Pressing this adds one full pack (`pack_size` tablets) to
+    `number.*_pills_in_stock` in one tap (M8, v0.9.40).
+    """
+
+    _attr_has_entity_name = True
+
+    def __init__(self, entry: ConfigEntry, data: PerioderData) -> None:
+        self._entry = entry
+        self._data = data
+        self._attr_translation_key = "bought_pack"
+        self.entity_id = f"button.{slugify(entry.title)}_bought_pack"
+        self._attr_unique_id = f"{entry.entry_id}_bought_pack"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name=entry.title,
+            manufacturer="Perioder",
+        )
+
+    async def async_press(self) -> None:
+        pack_size = get_settings(self._entry)[CONF_PACK_SIZE]
+        await self._data.async_set_pills_in_stock(self._data.pills_in_stock + pack_size)
         if self._data.async_request_reschedule is not None:
             await self._data.async_request_reschedule()
 
