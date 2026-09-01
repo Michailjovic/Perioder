@@ -92,8 +92,21 @@ def evaluate(
     drift_enabled: bool = True,
     bleed_offset_days: int = 2,
     tolerance_days: int = 2,
+    awaiting_restart: bool = False,
 ) -> PackState:
     """Single entry point deciding what the pack is doing right now.
+
+    `awaiting_restart` (M8, v0.9.39) - sticky "the WAIT_RESTART question is
+    still open" flag from storage.py's `ContraceptionState.awaiting_restart`.
+    NOT derivable from `pack_start_date`/`day_in_pack()` alone:
+    `day_in_pack()` wraps back to day 1 the day after WAIT_RESTART's natural
+    trigger condition (`day == pack_size + pause_days`, which can only ever
+    be true for exactly one day, since `day` never exceeds that value by
+    construction) - regardless of whether she actually confirmed a new
+    pack. Passing `awaiting_restart=True` keeps `conversation` pinned to
+    `CONV_WAIT_RESTART` past that one day, for as many days as it takes,
+    overriding whatever the raw day count would otherwise say. Cleared only
+    by `PerioderData.async_start_new_pack()` - i.e. by "Začala jsem".
 
     Both the notification engine and sensor.*_attention call this so they
     can never disagree about the pack's state - see the module docstring.
@@ -166,7 +179,7 @@ def evaluate(
     conversation = CONV_NONE
     if not skipped:
         period_confirmed_this_cycle = last_period_start is not None and last_period_start >= cycle_start
-        if day >= pack_size + pause_days:
+        if awaiting_restart or day >= pack_size + pause_days:
             conversation = CONV_WAIT_RESTART
         elif day > pack_size and not period_confirmed_this_cycle:
             conversation = CONV_ASK_PERIOD

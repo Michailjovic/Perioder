@@ -28,8 +28,10 @@ from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import selector
 
 from .const import (
+    CONF_BLEED_OFFSET_DAYS,
     CONF_CYCLE_LENGTH,
     CONF_DEBUG_NOTIFICATIONS,
+    CONF_DRIFT_DETECTION_ENABLED,
     CONF_ESCALATION_GRACE_MINUTES,
     CONF_ESCALATION_MAX_COUNT,
     CONF_ESCALATION_REPEAT_MINUTES,
@@ -39,6 +41,7 @@ from .const import (
     CONF_NOTIFICATION_INTENSITY,
     CONF_OWNER_NOTIFY_DEVICE,
     CONF_PACK_SIZE,
+    CONF_PACK_START_NOTIFY_TIME,
     CONF_PAUSE_DAYS,
     CONF_PERIOD_DURATION,
     CONF_PERIOD_HEADS_UP_DAYS,
@@ -47,14 +50,18 @@ from .const import (
     CONF_REMINDER_TIME,
     CONF_RESTOCK_DAYS_BEFORE,
     CONF_SHARED_CALENDAR_CATEGORIES,
+    CONF_WATCHDOG_DAYS,
+    DEFAULT_BLEED_OFFSET_DAYS,
     DEFAULT_CYCLE_LENGTH,
     DEFAULT_DEBUG_NOTIFICATIONS,
+    DEFAULT_DRIFT_DETECTION_ENABLED,
     DEFAULT_ESCALATION_GRACE_MINUTES,
     DEFAULT_ESCALATION_MAX_COUNT,
     DEFAULT_ESCALATION_REPEAT_MINUTES,
     DEFAULT_GOAL,
     DEFAULT_LOW_STOCK_THRESHOLD,
     DEFAULT_NOTIFICATION_INTENSITY,
+    DEFAULT_PACK_START_NOTIFY_TIME,
     DEFAULT_PERIOD_DURATION,
     DEFAULT_PERIOD_HEADS_UP_DAYS,
     DEFAULT_PMS_WINDOW_DAYS,
@@ -62,6 +69,7 @@ from .const import (
     DEFAULT_REMINDER_TIME,
     DEFAULT_RESTOCK_DAYS_BEFORE,
     DEFAULT_SHARED_CALENDAR_CATEGORIES,
+    DEFAULT_WATCHDOG_DAYS,
     DETAIL_GENERAL,
     DETAIL_LEVELS,
     DOMAIN,
@@ -164,6 +172,24 @@ def _settings_schema(defaults: dict[str, Any]) -> vol.Schema:
             vol.Required(
                 CONF_DEBUG_NOTIFICATIONS, default=defaults.get(CONF_DEBUG_NOTIFICATIONS, DEFAULT_DEBUG_NOTIFICATIONS)
             ): selector.BooleanSelector(),
+            # M8 (v0.9.39) - PARAMETERS-AND-UI.md section 2.2 / 6.9. Separate
+            # morning time from reminder_time: ASK_PERIOD and the stock
+            # check are "is it ready" preparation questions, reminder_time
+            # stays the evening dose reminder.
+            vol.Required(
+                CONF_PACK_START_NOTIFY_TIME,
+                default=defaults.get(CONF_PACK_START_NOTIFY_TIME, DEFAULT_PACK_START_NOTIFY_TIME),
+            ): selector.TimeSelector(),
+            vol.Required(
+                CONF_DRIFT_DETECTION_ENABLED,
+                default=defaults.get(CONF_DRIFT_DETECTION_ENABLED, DEFAULT_DRIFT_DETECTION_ENABLED),
+            ): selector.BooleanSelector(),
+            vol.Optional(
+                CONF_WATCHDOG_DAYS, default=defaults.get(CONF_WATCHDOG_DAYS, DEFAULT_WATCHDOG_DAYS)
+            ): vol.All(vol.Coerce(int), vol.Range(min=0, max=14)),
+            vol.Optional(
+                CONF_BLEED_OFFSET_DAYS, default=defaults.get(CONF_BLEED_OFFSET_DAYS, DEFAULT_BLEED_OFFSET_DAYS)
+            ): vol.All(vol.Coerce(int), vol.Range(min=0, max=7)),
         }
     )
 
@@ -230,6 +256,10 @@ class PerioderConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             CONF_SHARED_CALENDAR_CATEGORIES: DEFAULT_SHARED_CALENDAR_CATEGORIES,
             CONF_LOW_STOCK_THRESHOLD: DEFAULT_LOW_STOCK_THRESHOLD,
             CONF_DEBUG_NOTIFICATIONS: DEFAULT_DEBUG_NOTIFICATIONS,
+            CONF_PACK_START_NOTIFY_TIME: DEFAULT_PACK_START_NOTIFY_TIME,
+            CONF_DRIFT_DETECTION_ENABLED: DEFAULT_DRIFT_DETECTION_ENABLED,
+            CONF_WATCHDOG_DAYS: DEFAULT_WATCHDOG_DAYS,
+            CONF_BLEED_OFFSET_DAYS: DEFAULT_BLEED_OFFSET_DAYS,
         }
 
         schema = vol.Schema({vol.Required(CONF_NAME): str}).extend(_settings_schema(defaults).schema)
@@ -271,6 +301,10 @@ class PerioderOptionsFlow(OptionsFlowWithReload):
             self._options.setdefault(CONF_LOW_STOCK_THRESHOLD, DEFAULT_LOW_STOCK_THRESHOLD)
             self._options.setdefault(CONF_NOTIFICATION_INTENSITY, DEFAULT_NOTIFICATION_INTENSITY)
             self._options.setdefault(CONF_DEBUG_NOTIFICATIONS, DEFAULT_DEBUG_NOTIFICATIONS)
+            self._options.setdefault(CONF_PACK_START_NOTIFY_TIME, DEFAULT_PACK_START_NOTIFY_TIME)
+            self._options.setdefault(CONF_DRIFT_DETECTION_ENABLED, DEFAULT_DRIFT_DETECTION_ENABLED)
+            self._options.setdefault(CONF_WATCHDOG_DAYS, DEFAULT_WATCHDOG_DAYS)
+            self._options.setdefault(CONF_BLEED_OFFSET_DAYS, DEFAULT_BLEED_OFFSET_DAYS)
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         self._ensure_working_copy()

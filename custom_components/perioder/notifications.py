@@ -50,8 +50,15 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.util import slugify
 
 from .const import (
+    ACTION_CONFIRM_PILL_LATE_PREFIX,
     ACTION_CONFIRM_PILL_PREFIX,
+    ACTION_NO_PILLS_PREFIX,
+    ACTION_PACK_STARTED_PREFIX,
+    ACTION_PERIOD_NOT_YET_PREFIX,
+    ACTION_PERIOD_STARTED_TODAY_PREFIX,
     ACTION_POSTPONE_PILL_PREFIX,
+    ACTION_STILL_PERIOD_PREFIX,
+    ACTION_STOCK_OK_PREFIX,
     CONF_OWNER_NOTIFY_DEVICE,
     DETAIL_DETAILED,
     INTENSITY_CRITICAL,
@@ -90,6 +97,13 @@ TAG_LOW_STOCK = "low_stock"
 TAG_PERIOD_HEADS_UP = "period_heads_up"
 TAG_PMS_WINDOW = "pms_window"
 TAG_FERTILITY_WINDOW = "fertility_window"
+# M8 (v0.9.39) - ASK_PERIOD and WAIT_RESTART deliberately SHARE one tag:
+# "at most one open question at a time" (PARAMETERS-AND-UI.md 2.2) means a
+# new one replacing the old one in the phone's shade is the correct
+# behaviour, not a bug to avoid. The stock check is independent of that
+# conversation (can fire alongside it) so it gets its own tag.
+TAG_CONVERSATION = "conversation"
+TAG_STOCK_CHECK = "stock_check"
 
 
 def notification_tag(entry_id: str, kind: str) -> str:
@@ -167,6 +181,49 @@ def pill_actions(entry_id: str) -> list[dict[str, str]]:
     return [
         {"action": f"{ACTION_CONFIRM_PILL_PREFIX}{entry_id}", "title": "Vzal(a) jsem"},
         {"action": f"{ACTION_POSTPONE_PILL_PREFIX}{entry_id}", "title": "Odložit"},
+    ]
+
+
+def escalation_actions(entry_id: str) -> list[dict[str, str]]:
+    """M8, v0.9.39 (S1) - the escalation gains a third action covering the
+    single most common real-world deviation: she took it and just didn't
+    tap the notification. Exactly 3 actions - the Companion app's hard cap
+    (see const.py's `ACTION_*` note / IMPLEMENTATION-BRIEF.md
+    non-negotiable 4).
+    """
+    return [
+        {"action": f"{ACTION_CONFIRM_PILL_PREFIX}{entry_id}", "title": "Vzal(a) jsem"},
+        {"action": f"{ACTION_CONFIRM_PILL_LATE_PREFIX}{entry_id}", "title": "Vzala jsem, jen nepotvrdila"},
+        {"action": f"{ACTION_POSTPONE_PILL_PREFIX}{entry_id}", "title": "Odložit"},
+    ]
+
+
+def ask_period_actions(entry_id: str) -> list[dict[str, str]]:
+    """M8, v0.9.39 - PARAMETERS-AND-UI.md 2.2's ASK_PERIOD question."""
+    return [
+        {"action": f"{ACTION_PERIOD_STARTED_TODAY_PREFIX}{entry_id}", "title": "Začala dnes"},
+        {"action": f"{ACTION_PERIOD_NOT_YET_PREFIX}{entry_id}", "title": "Ještě ne"},
+    ]
+
+
+def wait_restart_actions(entry_id: str) -> list[dict[str, str]]:
+    """M8, v0.9.39 - PARAMETERS-AND-UI.md 2.2's WAIT_RESTART question -
+    "the restart question IS day 1's pill reminder". `ACTION_NO_PILLS_PREFIX`
+    here doubles as the stock check's own "Nemám" action below - same
+    effect either way (stock = 0, notify supporters, re-arm).
+    """
+    return [
+        {"action": f"{ACTION_PACK_STARTED_PREFIX}{entry_id}", "title": "Začala jsem"},
+        {"action": f"{ACTION_STILL_PERIOD_PREFIX}{entry_id}", "title": "Ještě mám periodu"},
+        {"action": f"{ACTION_NO_PILLS_PREFIX}{entry_id}", "title": "Nemám balení"},
+    ]
+
+
+def stock_check_actions(entry_id: str) -> list[dict[str, str]]:
+    """M8, v0.9.39 (B5) - the conditional "do you have the next pack" check."""
+    return [
+        {"action": f"{ACTION_STOCK_OK_PREFIX}{entry_id}", "title": "Mám"},
+        {"action": f"{ACTION_NO_PILLS_PREFIX}{entry_id}", "title": "Nemám"},
     ]
 
 

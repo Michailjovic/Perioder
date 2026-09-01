@@ -97,15 +97,24 @@ from . import pack_state
 from . import pill_math as pm
 from .frontend import JSModuleRegistration
 from .const import (
+    ACTION_CONFIRM_PILL_LATE_PREFIX,
     ACTION_CONFIRM_PILL_PREFIX,
+    ACTION_NO_PILLS_PREFIX,
+    ACTION_PACK_STARTED_PREFIX,
+    ACTION_PERIOD_NOT_YET_PREFIX,
+    ACTION_PERIOD_STARTED_TODAY_PREFIX,
     ACTION_POSTPONE_PILL_PREFIX,
+    ACTION_STILL_PERIOD_PREFIX,
+    ACTION_STOCK_OK_PREFIX,
     CATEGORY_CONTRACEPTION_RESTOCK,
     CATEGORY_FERTILITY,
     CATEGORY_MISSED_DOSE,
     CATEGORY_PERIOD,
     CATEGORY_PMS,
+    CONF_BLEED_OFFSET_DAYS,
     CONF_CYCLE_LENGTH,
     CONF_DEBUG_NOTIFICATIONS,
+    CONF_DRIFT_DETECTION_ENABLED,
     CONF_ESCALATION_GRACE_MINUTES,
     CONF_ESCALATION_MAX_COUNT,
     CONF_ESCALATION_REPEAT_MINUTES,
@@ -114,6 +123,7 @@ from .const import (
     CONF_NOTIFICATION_INTENSITY,
     CONF_OWNER_NOTIFY_DEVICE,
     CONF_PACK_SIZE,
+    CONF_PACK_START_NOTIFY_TIME,
     CONF_PAUSE_DAYS,
     CONF_PERIOD_DURATION,
     CONF_PERIOD_HEADS_UP_DAYS,
@@ -122,6 +132,7 @@ from .const import (
     CONF_REMINDER_TIME,
     CONF_RESTOCK_DAYS_BEFORE,
     CONF_SHARED_CALENDAR_CATEGORIES,
+    CONF_WATCHDOG_DAYS,
     DOMAIN,
     EVENT_MOBILE_APP_NOTIFICATION_ACTION,
     FERTILITY_FERTILE,
@@ -414,6 +425,110 @@ async def _async_handle_notification_action(hass: HomeAssistant, event: Event) -
         settings = get_settings(entry)
         until = local_now() + timedelta(minutes=settings[CONF_ESCALATION_REPEAT_MINUTES])
         await data.async_snooze(until)
+        return
+
+    # -- M8, v0.9.39: the ASK_PERIOD / WAIT_RESTART conversation and the
+    # conditional stock check (PARAMETERS-AND-UI.md 2.2/B5). Every branch
+    # ends with a reschedule - each one changes something the scheduler's
+    # next wake depends on (non-negotiable 6).
+
+    if action.startswith(ACTION_PERIOD_STARTED_TODAY_PREFIX):
+        entry_id = action[len(ACTION_PERIOD_STARTED_TODAY_PREFIX):]
+        data = hass.data.get(DOMAIN, {}).get(entry_id)
+        entry = hass.config_entries.async_get_entry(entry_id)
+        if data is None:
+            return
+        await data.async_set_last_period_start(local_today(), source="confirmed")
+        if entry is not None:
+            await notifications.async_clear_owner_notification(
+                hass, entry, notifications.notification_tag(entry_id, notifications.TAG_CONVERSATION)
+            )
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
+        return
+
+    if action.startswith(ACTION_PERIOD_NOT_YET_PREFIX):
+        entry_id = action[len(ACTION_PERIOD_NOT_YET_PREFIX):]
+        data = hass.data.get(DOMAIN, {}).get(entry_id)
+        if data is None:
+            return
+        # Nothing written - ask_period_notified_on already points at today
+        # (set when the question was SENT), so tomorrow's fresh date makes
+        # it re-ask on its own. See PARAMETERS-AND-UI.md 2.2.
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
+        return
+
+    if action.startswith(ACTION_PACK_STARTED_PREFIX):
+        entry_id = action[len(ACTION_PACK_STARTED_PREFIX):]
+        data = hass.data.get(DOMAIN, {}).get(entry_id)
+        if data is None:
+            return
+        # async_start_new_pack() also clears awaiting_restart - a fresh
+        # pack starting is exactly the event WAIT_RESTART exists to catch.
+        await data.async_start_new_pack(local_today())
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
+        return
+
+    if action.startswith(ACTION_STILL_PERIOD_PREFIX):
+        entry_id = action[len(ACTION_STILL_PERIOD_PREFIX):]
+        data = hass.data.get(DOMAIN, {}).get(entry_id)
+        if data is None:
+            return
+        # Re-arm for tomorrow, same tag, no escalation - awaiting_restart
+        # stays True, so WAIT_RESTART keeps asking daily until resolved.
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
+        return
+
+    if action.startswith(ACTION_NO_PILLS_PREFIX):
+        entry_id = action[len(ACTION_NO_PILLS_PREFIX):]
+        data = hass.data.get(DOMAIN, {}).get(entry_id)
+        entry = hass.config_entries.async_get_entry(entry_id)
+        if data is None or entry is None:
+            return
+        # Shared by WAIT_RESTART's "Nemám balení" and the stock check's own
+        # "Nemám" - both mean the same thing: no pills at home right now.
+        await data.async_set_pills_in_stock(0)
+        await notifications.async_notify_supporters(
+            hass,
+            entry,
+            CATEGORY_CONTRACEPTION_RESTOCK,
+            title="Perioder",
+            general_message="Doma nejsou žádné antikoncepční tablety.",
+            detailed_message="Doma nejsou žádné antikoncepční tablety - potvrzeno přímo z notifikace.",
+            data={
+                "tag": notifications.notification_tag(entry.entry_id, notifications.TAG_RESTOCK),
+                "group": notifications.NOTIFICATION_GROUP,
+            },
+        )
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
+        return
+
+    if action.startswith(ACTION_CONFIRM_PILL_LATE_PREFIX):
+        entry_id = action[len(ACTION_CONFIRM_PILL_LATE_PREFIX):]
+        data = hass.data.get(DOMAIN, {}).get(entry_id)
+        if data is None:
+            return
+        # S1: "Vzala jsem, jen nepotvrdila" - same effect as the ordinary
+        # confirm action, just reachable from the escalation notification.
+        await data.async_log_pill_taken(local_today())
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
+        return
+
+    if action.startswith(ACTION_STOCK_OK_PREFIX):
+        entry_id = action[len(ACTION_STOCK_OK_PREFIX):]
+        data = hass.data.get(DOMAIN, {}).get(entry_id)
+        if data is None:
+            return
+        # Nothing to write - stock_check_notified_for is already set for
+        # this cycle (set when the question was sent), so it won't ask
+        # again until the next cycle regardless of the tap.
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
 
 
 def _next_local_midnight(now: datetime) -> datetime:
@@ -483,8 +598,57 @@ def _compute_next_check_at(entry: ConfigEntry, data: PerioderData) -> tuple[date
     contraception = data.contraception
     if contraception["active"] and contraception["pack_start_date"]:
         pack_start = dt_date.fromisoformat(contraception["pack_start_date"])
-        day = pm.day_in_pack(pack_start, today, settings[CONF_PACK_SIZE], settings[CONF_PAUSE_DAYS])
+        pack_size = settings[CONF_PACK_SIZE]
+        pause_days = settings[CONF_PAUSE_DAYS]
+        day = pm.day_in_pack(pack_start, today, pack_size, pause_days)
         reminder_dt = datetime.combine(today, dt_time.fromisoformat(settings[CONF_REMINDER_TIME]))
+        pack_start_notify_dt = datetime.combine(
+            today, dt_time.fromisoformat(settings[CONF_PACK_START_NOTIFY_TIME])
+        )
+
+        # -- M8, v0.9.39: the ASK_PERIOD / WAIT_RESTART conversation and the
+        # conditional stock check (B7). Mirrors
+        # _async_check_contraception_notifications()'s own
+        # pack_state.evaluate() call so the two can't drift apart.
+        state = pack_state.evaluate(
+            active=True,
+            pack_start_date=pack_start,
+            today=today,
+            pack_size=pack_size,
+            pause_days=pause_days,
+            pill_log=contraception["pill_log"],
+            pills_in_stock=data.pills_in_stock,
+            low_stock_threshold=settings[CONF_LOW_STOCK_THRESHOLD],
+            skip_pack_for=contraception.get("skip_pack_for"),
+            notifications_paused=notif_state["paused"],
+            last_period_start=data.last_period_start,
+            last_period_end=data.last_period_end,
+            drift_dismissed_for=notif_state.get("drift_dismissed_for"),
+            drift_enabled=settings[CONF_DRIFT_DETECTION_ENABLED],
+            bleed_offset_days=settings[CONF_BLEED_OFFSET_DAYS],
+            awaiting_restart=contraception.get("awaiting_restart", False),
+        )
+
+        if not state.reminder_suppressed:
+            if (
+                state.conversation == pack_state.CONV_WAIT_RESTART
+                and notif_state.get("wait_restart_notified_on") != today.isoformat()
+            ):
+                candidates.append((reminder_dt, "dotaz na nové platíčko (WAIT_RESTART)"))
+            elif (
+                state.conversation == pack_state.CONV_ASK_PERIOD
+                and notif_state.get("ask_period_notified_on") != today.isoformat()
+            ):
+                candidates.append((pack_start_notify_dt, "dotaz na periodu (ASK_PERIOD)"))
+
+            day_before_restart = pm.pack_cycle_length(pack_size, pause_days) - 1
+            if (
+                state.phase == pack_state.PHASE_PAUSE
+                and state.day == day_before_restart
+                and data.pills_in_stock < pack_size
+                and notif_state.get("stock_check_notified_for") != state.cycle_start.isoformat()
+            ):
+                candidates.append((pack_start_notify_dt, "dotaz na zásobu pro nové platíčko"))
 
         if not notif_state["paused"] and pm.is_pill_day(day, settings[CONF_PACK_SIZE]):
             logged_today = contraception["pill_log"].get(today.isoformat())
@@ -614,6 +778,9 @@ def _pack_state_debug_suffix(entry: ConfigEntry, data: PerioderData) -> str:
         last_period_start=data.last_period_start,
         last_period_end=data.last_period_end,
         drift_dismissed_for=data.notifications.get("drift_dismissed_for"),
+        drift_enabled=settings[CONF_DRIFT_DETECTION_ENABLED],
+        bleed_offset_days=settings[CONF_BLEED_OFFSET_DAYS],
+        awaiting_restart=contraception.get("awaiting_restart", False),
     )
     blocker_ids = ", ".join(b.id for b in state.blockers) or "-"
     drift = "ano" if state.drift is not None else "ne"
@@ -626,12 +793,22 @@ def _pack_state_debug_suffix(entry: ConfigEntry, data: PerioderData) -> str:
 async def _async_check_contraception_notifications(
     hass: HomeAssistant, entry: ConfigEntry, data: PerioderData
 ) -> str:
-    """Daily reminder + escalation to the owner, missed-dose alert to supporters, pack restock notice.
+    """Daily reminder/escalation, the ASK_PERIOD/WAIT_RESTART conversation,
+    the conditional stock check, missed-dose alert to supporters, pack
+    restock notice.
 
     Called at the exact instants `_compute_next_check_at()` computes (v0.9.19)
-    - `reminder_time`, the grace deadline, each escalation, or a live snooze -
-    not on a fixed polling interval, so this fires right at the configured
-    moment rather than merely "soon after" it.
+    - `reminder_time`, `pack_start_notify_time`, the grace deadline, each
+    escalation, or a live snooze - not on a fixed polling interval, so this
+    fires right at the configured moment rather than merely "soon after" it.
+
+    v0.9.39 (M8, increment B) restructured this around a single
+    `pack_state.evaluate()` call, per PARAMETERS-AND-UI.md section 2.2: the
+    ASK_PERIOD/WAIT_RESTART conversation is dispatched *before* falling
+    through to the ordinary pill-day reminder/escalation logic below it, so
+    the two can never both fire for the same run, and the notification
+    engine can never disagree with `sensor.*_attention`/the debug trace
+    about what the pack is doing (both call the same `evaluate()`).
 
     Returns a short, human-readable Czech summary of what this particular
     run did (or precisely why it did nothing) - v0.9.22, purely for the
@@ -647,13 +824,50 @@ async def _async_check_contraception_notifications(
     today = local_today()
     now = local_now()
     reminder_time = dt_time.fromisoformat(settings[CONF_REMINDER_TIME])
+    pack_start_notify_time = dt_time.fromisoformat(settings[CONF_PACK_START_NOTIFY_TIME])
     pack_start = dt_date.fromisoformat(contraception["pack_start_date"])
+    pack_size = settings[CONF_PACK_SIZE]
+    pause_days = settings[CONF_PAUSE_DAYS]
+
+    state = pack_state.evaluate(
+        active=True,
+        pack_start_date=pack_start,
+        today=today,
+        pack_size=pack_size,
+        pause_days=pause_days,
+        pill_log=contraception["pill_log"],
+        pills_in_stock=data.pills_in_stock,
+        low_stock_threshold=settings[CONF_LOW_STOCK_THRESHOLD],
+        skip_pack_for=contraception.get("skip_pack_for"),
+        notifications_paused=notif_state["paused"],
+        last_period_start=data.last_period_start,
+        last_period_end=data.last_period_end,
+        drift_dismissed_for=notif_state.get("drift_dismissed_for"),
+        drift_enabled=settings[CONF_DRIFT_DETECTION_ENABLED],
+        bleed_offset_days=settings[CONF_BLEED_OFFSET_DAYS],
+        awaiting_restart=contraception.get("awaiting_restart", False),
+    )
+
+    pill_reminder_tag = notifications.notification_tag(entry.entry_id, notifications.TAG_PILL_REMINDER)
+    conversation_tag = notifications.notification_tag(entry.entry_id, notifications.TAG_CONVERSATION)
+
+    if state.reminder_suppressed:
+        # Boundary 3 / non-negotiable 10: only an explicit user switch may
+        # suppress a reminder - `state.reminder_suppressed` is only ever
+        # true because of one of those three blockers (structurally
+        # guaranteed, see pack_state.py's test suite), so clearing
+        # everything and stopping here is always the correct call, not a
+        # silent-failure risk.
+        await notifications.async_clear_owner_notification(hass, entry, pill_reminder_tag)
+        await notifications.async_clear_owner_notification(hass, entry, conversation_tag)
+        blocked = ", ".join(b.id for b in state.blockers if b.suppresses_reminder)
+        return f"blocker aktivní ({blocked}), nic se neposílá"
 
     side_notes: list[str] = []
+    current_cycle_start = state.cycle_start.isoformat()
 
     # -- pack running low (once per pack) --------------------------------
-    day = pm.day_in_pack(pack_start, today, settings[CONF_PACK_SIZE], settings[CONF_PAUSE_DAYS])
-    days_left = pm.days_until_pack_ends(day, settings[CONF_PACK_SIZE])
+    days_left = pm.days_until_pack_ends(state.day, pack_size)
     # Dedup key is the *current* cycle's own start date, not the stored
     # pack_start_date - that one never changes once set (day_in_pack() wraps
     # to the next pack automatically via modulo, on purpose, so nothing has
@@ -661,12 +875,8 @@ async def _async_check_contraception_notifications(
     # pack_start_date meant this notification only ever fired once, for the
     # very first pack, and then silently never again for any later
     # automatic cycle.
-    current_cycle_start = pm.current_pack_start(
-        pack_start, today, settings[CONF_PACK_SIZE], settings[CONF_PAUSE_DAYS]
-    ).isoformat()
     if (
-        not notif_state["paused"]
-        and pm.is_pill_day(day, settings[CONF_PACK_SIZE])
+        pm.is_pill_day(state.day, pack_size)
         and days_left <= settings[CONF_RESTOCK_DAYS_BEFORE]
         and notif_state["restock_notified_for"] != current_cycle_start
     ):
@@ -690,11 +900,7 @@ async def _async_check_contraception_notifications(
     # about the *current pack* (its active days are running out); this one
     # is about the real count in number.*_pills_in_stock (is there actually a
     # next pack at home, or is it time to buy more).
-    if (
-        not notif_state["paused"]
-        and data.pills_in_stock <= settings[CONF_LOW_STOCK_THRESHOLD]
-        and not notif_state["low_stock_notified"]
-    ):
+    if data.pills_in_stock <= settings[CONF_LOW_STOCK_THRESHOLD] and not notif_state["low_stock_notified"]:
         low_stock_data = {
             "tag": notifications.notification_tag(entry.entry_id, notifications.TAG_LOW_STOCK),
             "group": notifications.NOTIFICATION_GROUP,
@@ -719,11 +925,95 @@ async def _async_check_contraception_notifications(
         await data.async_mark_low_stock_notified()
         side_notes.append("odesláno upozornění na nízkou zásobu")
 
+    # -- B5: conditional stock check, day before the new pack ---------------
+    # Only if stock is actually short - with a healthy count this never
+    # fires, which is the whole point (PARAMETERS-AND-UI.md 2.2/B5).
+    day_before_restart = pm.pack_cycle_length(pack_size, pause_days) - 1
+    if (
+        state.phase == pack_state.PHASE_PAUSE
+        and state.day == day_before_restart
+        and data.pills_in_stock < pack_size
+        and notif_state.get("stock_check_notified_for") != current_cycle_start
+        and now >= datetime.combine(today, pack_start_notify_time)
+    ):
+        await notifications.async_notify_owner(
+            hass,
+            entry,
+            "💊 Zítra nové platíčko",
+            f"Zítra začíná nové platíčko. Máš ho doma? (Doma je jich jen {data.pills_in_stock}.)",
+            data={
+                "actions": notifications.stock_check_actions(entry.entry_id),
+                "tag": notifications.notification_tag(entry.entry_id, notifications.TAG_STOCK_CHECK),
+                "group": notifications.NOTIFICATION_GROUP,
+            },
+            perioder_data=data,
+        )
+        await data.async_mark_stock_check_notified(current_cycle_start)
+        side_notes.append("odeslán dotaz na zásobu pro nové platíčko")
+
     prefix = (", ".join(side_notes) + "; ") if side_notes else ""
 
-    # -- daily reminder / escalation / missed-dose alert -------------------
-    pill_reminder_tag = notifications.notification_tag(entry.entry_id, notifications.TAG_PILL_REMINDER)
-    if not pm.is_pill_day(day, settings[CONF_PACK_SIZE]):
+    # -- WAIT_RESTART conversation (B3/B4) ----------------------------------
+    if state.conversation == pack_state.CONV_WAIT_RESTART:
+        if not contraception.get("awaiting_restart", False):
+            # First time this triggers this cycle - latch it (see
+            # pack_state.evaluate()'s docstring for why this can't just be
+            # re-derived from pack_start_date/day_in_pack every run), and
+            # silently record the assumed period start if ASK_PERIOD was
+            # never answered (B4) - never overwrites a value she already
+            # confirmed via ASK_PERIOD.
+            await data.async_set_awaiting_restart(True)
+            period_confirmed_this_cycle = (
+                data.last_period_start is not None and data.last_period_start >= state.cycle_start
+            )
+            if not period_confirmed_this_cycle:
+                assumed_start = state.cycle_start + timedelta(days=pack_size + settings[CONF_BLEED_OFFSET_DAYS])
+                await data.async_set_last_period_start(assumed_start, source="assumed")
+                side_notes.append(f"perioda tiše odhadnuta na {assumed_start.isoformat()} (assumed)")
+                prefix = (", ".join(side_notes) + "; ") if side_notes else ""
+        if now < datetime.combine(today, reminder_time):
+            return prefix + f"čeká se na čas dotazu na nové platíčko (nastaveno na {reminder_time.strftime('%H:%M')})"
+        if notif_state.get("wait_restart_notified_on") == today.isoformat():
+            return prefix + "dotaz na nové platíčko dnes už odeslán, čeká se na odpověď"
+        await notifications.async_clear_owner_notification(hass, entry, pill_reminder_tag)
+        await notifications.async_notify_owner(
+            hass,
+            entry,
+            "💊 Nové platíčko?",
+            "Začínáš nové platíčko?",
+            data={
+                "actions": notifications.wait_restart_actions(entry.entry_id),
+                "tag": conversation_tag,
+                "group": notifications.NOTIFICATION_GROUP,
+            },
+            perioder_data=data,
+        )
+        await data.async_mark_wait_restart_notified(today)
+        return prefix + "odeslán dotaz na nové platíčko (WAIT_RESTART)"
+
+    # -- ASK_PERIOD conversation (B3) ---------------------------------------
+    if state.conversation == pack_state.CONV_ASK_PERIOD:
+        if now < datetime.combine(today, pack_start_notify_time):
+            return prefix + f"čeká se na čas dotazu na periodu (nastaveno na {pack_start_notify_time.strftime('%H:%M')})"
+        if notif_state.get("ask_period_notified_on") == today.isoformat():
+            return prefix + "dotaz na periodu dnes už odeslán, čeká se na odpověď"
+        await notifications.async_notify_owner(
+            hass,
+            entry,
+            "🩸 Perioda?",
+            "Začala perioda?",
+            data={
+                "actions": notifications.ask_period_actions(entry.entry_id),
+                "tag": conversation_tag,
+                "group": notifications.NOTIFICATION_GROUP,
+            },
+            perioder_data=data,
+        )
+        await data.async_mark_ask_period_notified(today)
+        return prefix + "odeslán dotaz na periodu (ASK_PERIOD)"
+
+    # -- ordinary daily reminder / escalation / missed-dose alert -----------
+    if state.phase != pack_state.PHASE_PILL:
         # v0.9.37: proactively clear any lingering "Čas na prášek" / "...
         # nepotvrzeno" notification the moment a pause day is reached -
         # self-heals notifications that piled up before this version (no
@@ -741,8 +1031,11 @@ async def _async_check_contraception_notifications(
     # flipped to "missed"; only an actual "taken" confirmation ends it.
     if now < datetime.combine(today, reminder_time):
         return prefix + f"ještě není čas denní připomínky (nastaveno na {reminder_time.strftime('%H:%M')})"
-    if notif_state["paused"]:
-        return prefix + "notifikace jsou pozastavené (switch.*_pause_notifications je zapnutý)"
+
+    # B3/LAST_PILL: fold the "poslední tableta" heads-up into the ordinary
+    # reminder text instead of a separate notification - text only, the
+    # actions stay the same two-button [Vzal(a) jsem][Odložit].
+    last_pill_note = " Poslední tableta z platíčka, zítra začíná pauza." if state.day == pack_size else ""
 
     # v0.9.20: merges in the configured push intensity (quiet/normal/urgent/
     # critical - see notifications.INTENSITY_DATA) alongside the actionable
@@ -771,12 +1064,12 @@ async def _async_check_contraception_notifications(
             hass,
             entry,
             "💊 Čas na prášek",
-            "Nezapomeň dnes vzít antikoncepci.",
+            f"Nezapomeň dnes vzít antikoncepci.{last_pill_note}",
             data=pill_action_data,
             perioder_data=data,
         )
         await data.async_mark_reminder_sent(today)
-        return prefix + "odeslána denní připomínka ownerovi"
+        return prefix + "odeslána denní připomínka ownerovi" + (" (poslední tableta)" if last_pill_note else "")
 
     # Only past this point (today's initial reminder already sent) does a
     # snooze apply - it postpones the escalation nag, not the daily reminder.
@@ -789,6 +1082,10 @@ async def _async_check_contraception_notifications(
     )
     if now < grace_end:
         return prefix + f"připomínka odeslána, grace perioda běží do {grace_end.strftime('%H:%M')}"
+
+    # B2/S1: the escalation gains a third action ("Vzala jsem, jen
+    # nepotvrdila") - still exactly 3, the Companion app's hard cap.
+    escalation_action_data = {**pill_action_data, "actions": notifications.escalation_actions(entry.entry_id)}
 
     if notif_state["escalation_count"] == 0:
         # first time crossing into "missed" today - this is the moment the
@@ -808,7 +1105,7 @@ async def _async_check_contraception_notifications(
             entry,
             "⚠️ Antikoncepce nepotvrzena",
             f"Dnešní dávka nebyla potvrzena.{fertility_note}",
-            data=pill_action_data,
+            data=escalation_action_data,
             perioder_data=data,
         )
         await notifications.async_notify_supporters(
@@ -838,7 +1135,7 @@ async def _async_check_contraception_notifications(
             entry,
             "⚠️ Stále nepotvrzeno",
             "Připomínka: dnešní dávka antikoncepce pořád není potvrzená.",
-            data=pill_action_data,
+            data=escalation_action_data,
             perioder_data=data,
         )
         await data.async_mark_escalation_sent(now)
@@ -1081,7 +1378,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
             # string here (same shape TimeSelector produces in Config/Options
             # Flow), and a bare time object isn't JSON-serializable for the
             # config entry store anyway.
-            if key == CONF_REMINDER_TIME:
+            if key in (CONF_REMINDER_TIME, CONF_PACK_START_NOTIFY_TIME):
                 value = value.isoformat()
             updates[key] = value
         if not updates:
@@ -1130,6 +1427,10 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 vol.Optional(CONF_LOW_STOCK_THRESHOLD): vol.All(vol.Coerce(int), vol.Range(min=0, max=100)),
                 vol.Optional(CONF_NOTIFICATION_INTENSITY): vol.In(NOTIFICATION_INTENSITIES),
                 vol.Optional(CONF_DEBUG_NOTIFICATIONS): cv.boolean,
+                vol.Optional(CONF_PACK_START_NOTIFY_TIME): cv.time,
+                vol.Optional(CONF_DRIFT_DETECTION_ENABLED): cv.boolean,
+                vol.Optional(CONF_WATCHDOG_DAYS): vol.All(vol.Coerce(int), vol.Range(min=0, max=14)),
+                vol.Optional(CONF_BLEED_OFFSET_DAYS): vol.All(vol.Coerce(int), vol.Range(min=0, max=7)),
             }
         ),
     )

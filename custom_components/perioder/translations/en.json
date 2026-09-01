@@ -23,7 +23,11 @@
           "period_heads_up_days": "Warn supporters this many days before the predicted period (0 = off)",
           "shared_calendar_categories": "Which block types to reflect (generically) on the shared calendar",
           "low_stock_threshold": "Low stock threshold (warn when pills_in_stock drops to/below this)",
-          "debug_notifications_enabled": "Show a diagnostic notification after every check"
+          "debug_notifications_enabled": "Show a diagnostic notification after every check",
+          "pack_start_notify_time": "Morning check-in time (new pack / period questions)",
+          "drift_detection_enabled": "Warn when the pack schedule seems to have drifted",
+          "watchdog_days": "Days with no confirmation before the watchdog notice (0 disables)",
+          "bleed_offset_days": "Assumed days into the pause before bleeding typically starts"
         }
       }
     },
@@ -60,7 +64,11 @@
           "period_heads_up_days": "Warn supporters this many days before the predicted period (0 = off)",
           "shared_calendar_categories": "Which block types to reflect (generically) on the shared calendar",
           "low_stock_threshold": "Low stock threshold (warn when pills_in_stock drops to/below this)",
-          "debug_notifications_enabled": "Show a diagnostic notification after every check"
+          "debug_notifications_enabled": "Show a diagnostic notification after every check",
+          "pack_start_notify_time": "Morning check-in time (new pack / period questions)",
+          "drift_detection_enabled": "Warn when the pack schedule seems to have drifted",
+          "watchdog_days": "Days with no confirmation before the watchdog notice (0 disables)",
+          "bleed_offset_days": "Assumed days into the pause before bleeding typically starts"
         }
       },
       "supporters": {

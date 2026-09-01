@@ -5,6 +5,66 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/); see `ANALYZA-A-ROADMAP.md`
 section 8 for what the pre-1.0.0 range means for this project specifically.
 
+## [0.9.39] - 2026-09-01
+
+### Added
+
+- M8 phase B (see `IMPLEMENTATION-BRIEF.md`, `NOTIFICATION-LOGIC-PLAN.md`,
+  `PARAMETERS-AND-UI.md`) - the engine now actually asks, instead of
+  silently assuming or going quiet, at the two moments the 2026-08-31
+  incident showed it couldn't tell what was really happening.
+  - New `ask_period` conversation: once a pack runs past its expected
+    active days without a confirmed period this cycle, the owner is
+    asked directly ("🩸 Perioda? Začala perioda?", `[Začala dnes]` /
+    `[Ještě ne]`) at the configured `pack_start_notify_time`, once per
+    day, instead of the engine quietly waiting for a `pack_start_date`
+    that only a person manually correcting it would ever move.
+  - New `wait_restart` conversation, fired once per cycle and repeated
+    daily until answered: "💊 Nové platíčko? Začínáš nové platíčko?"
+    with `[Začala jsem]` / `[Ještě mám periodu]` / `[Nemám balení]`.
+    Because `pack_state.day_in_pack()` wraps on modulo (by design - see
+    `pack_state.py`), the moment this must trigger can only ever be true
+    for one calendar day; a new sticky `awaiting_restart` storage flag
+    (`ContraceptionState`, cleared only by `async_start_new_pack()`)
+    latches it so the conversation actually persists instead of
+    vanishing again the next check. If `ask_period` was never answered
+    by the time this fires, the period start is silently recorded as
+    *assumed* (`bleed_offset_days` after the cycle's expected pack end,
+    provenance `"assumed"`) rather than left blank - visible in the
+    debug trace, and never able to validate drift signal D2 against
+    itself.
+  - New conditional stock check: the day before a new pack is due, if
+    `pills_in_stock` is actually short of a full pack, "💊 Zítra nové
+    platíčko... Máš ho doma?" with `[Mám]` / `[Nemám]` - silent whenever
+    stock is healthy, per `PARAMETERS-AND-UI.md` 2.2/B5.
+  - The daily escalation gains a third action, `[Vzala jsem, jen
+    nepotvrdila]`, alongside the existing `[Vzal(a) jsem]` / `[Odložit]`
+    - still exactly 3, the Companion app's per-notification hard cap.
+    The ordinary "Čas na prášek" reminder now also folds in a
+    "Poslední tableta z platíčka, zítra začíná pauza." note on the
+    pack's last active day instead of staying silent about it.
+  - Four new settings (`update_settings` service + Options flow):
+    `pack_start_notify_time` (when `ask_period`/`wait_restart`/the stock
+    check may fire), `drift_detection_enabled`, `watchdog_days`, and
+    `bleed_offset_days` (used for the silent assumed-period-start
+    estimate above; the D2 drift proposal in phase A already used its
+    own hardcoded default of the same value).
+  - `pack_state.evaluate()` gained the `awaiting_restart` parameter and
+    `ContraceptionState`/notification-state storage gained the matching
+    fields (`awaiting_restart`, `ask_period_notified_on`,
+    `wait_restart_notified_on`, `stock_check_notified_for`) plus the
+    dedup-marking methods for each.
+
+### Known gap
+
+- The design docs' "long pause" blocker (an active pause running well
+  past `pause_days`, e.g. because the owner is deliberately skipping a
+  cycle without using the skip switch) is still not implemented. It
+  can't be derived from `pack_start_date`/`day_in_pack()` alone for the
+  same modulo-wraparound reason `wait_restart` needed a sticky flag for;
+  a correct version needs its own persisted state and is left for a
+  later increment. Not a regression - phase A already didn't have it.
+
 ## [0.9.38] - 2026-09-01
 
 ### Added

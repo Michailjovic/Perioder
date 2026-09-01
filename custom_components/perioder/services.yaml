@@ -288,6 +288,41 @@ update_settings:
           min: 0
           max: 100
           unit_of_measurement: ks
+    pack_start_notify_time:
+      name: Morning check-in time
+      description: >-
+        Separate morning time for the "did your period start" / "new pack
+        today" conversation and the conditional stock check - reminder_time
+        stays the evening dose reminder.
+      selector:
+        time:
+    drift_detection_enabled:
+      name: Drift detection
+      description: Warn when the pack schedule seems to have drifted from reality.
+      selector:
+        boolean:
+    watchdog_days:
+      name: Watchdog days
+      description: >-
+        Days with no confirmation of any kind before a harder-to-ignore
+        watchdog notice fires. 0 disables it.
+      example: 3
+      selector:
+        number:
+          min: 0
+          max: 14
+          unit_of_measurement: d
+    bleed_offset_days:
+      name: Bleed offset days
+      description: >-
+        Advanced - assumed number of days into the pause before bleeding
+        typically starts, used to normalise the drift proposal.
+      example: 2
+      selector:
+        number:
+          min: 0
+          max: 7
+          unit_of_measurement: d
 
 pause_notifications:
   name: Pause notifications

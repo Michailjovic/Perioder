@@ -37,6 +37,17 @@ class ContraceptionState(TypedDict):
     pack_start_date: str | None
     pill_log: dict[str, PillLogEntry]  # date_str -> {"status", "logged_at"}
     skip_pack_for: str | None  # M8 - cycle key (current_pack_start().isoformat()) being skipped
+    # M8, v0.9.39 - sticky "the WAIT_RESTART question is still open" flag.
+    # NOT derivable from pack_start_date/day_in_pack alone: day_in_pack()
+    # wraps back to day 1 the day after WAIT_RESTART naturally triggers
+    # (day == pack_size + pause_days is the LAST possible day value before
+    # the modulo wraps), regardless of whether a new pack was actually
+    # started - see pack_state.py's evaluate() docstring for the same
+    # point. Set True the first time WAIT_RESTART is asked; only
+    # "Začala jsem" (async_start_new_pack()) clears it, so the question
+    # keeps being asked for as many days as it takes, even once the raw
+    # pack math has silently moved on to what it thinks is a new pack.
+    awaiting_restart: bool
 
 
 class NotificationState(TypedDict):
@@ -98,7 +109,13 @@ class PerioderStorageData(TypedDict):
 
 
 def _default_contraception() -> ContraceptionState:
-    return {"active": False, "pack_start_date": None, "pill_log": {}, "skip_pack_for": None}
+    return {
+        "active": False,
+        "pack_start_date": None,
+        "pill_log": {},
+        "skip_pack_for": None,
+        "awaiting_restart": False,
+    }
 
 
 def _default_notifications() -> NotificationState:
@@ -314,11 +331,22 @@ class PerioderData:
             await self.async_save()
 
     async def async_start_new_pack(self, start_date: date) -> None:
+        """Also clears `awaiting_restart` (M8, v0.9.39) - a new pack starting
+        is exactly the event that question exists to catch, so a fresh
+        WAIT_RESTART must be free to fire again next cycle rather than
+        staying permanently "already asked".
+        """
         if not self.data:
             return
         self.data["contraception"]["pack_start_date"] = start_date.isoformat()
         self.data["contraception"]["active"] = True
+        self.data["contraception"]["awaiting_restart"] = False
         await self.async_save()
+
+    async def async_set_awaiting_restart(self, value: bool) -> None:
+        if self.data:
+            self.data["contraception"]["awaiting_restart"] = value
+            await self.async_save()
 
     async def async_log_pill_taken(self, log_date: date) -> None:
         """Confirm a dose taken - and, the first time for this date, take one
@@ -470,6 +498,33 @@ class PerioderData:
         """
         if self.data:
             self.data["notifications"]["fertility_notified_for"] = last_period_start_key
+            await self.async_save()
+
+    async def async_mark_ask_period_notified(self, log_date: date) -> None:
+        """M8, v0.9.39 - ASK_PERIOD is re-asked daily until answered, so
+        this is dedup-keyed to the plain ISO date, not a cycle key (see
+        pack_state.CONV_ASK_PERIOD / __init__.py's dispatch).
+        """
+        if self.data:
+            self.data["notifications"]["ask_period_notified_on"] = log_date.isoformat()
+            await self.async_save()
+
+    async def async_mark_wait_restart_notified(self, log_date: date) -> None:
+        """M8, v0.9.39 - see async_mark_ask_period_notified() above; same
+        "re-asked daily until answered" dedup shape for WAIT_RESTART.
+        """
+        if self.data:
+            self.data["notifications"]["wait_restart_notified_on"] = log_date.isoformat()
+            await self.async_save()
+
+    async def async_mark_stock_check_notified(self, cycle_start_date: str) -> None:
+        """M8, v0.9.39 - the conditional "do you have the next pack" check
+        (PARAMETERS-AND-UI.md 2.2/B5) is a one-shot per cycle, so this is
+        keyed to `pill_math.current_pack_start()` like `restock_notified_for`
+        - never the raw `pack_start_date`, see that method's docstring.
+        """
+        if self.data:
+            self.data["notifications"]["stock_check_notified_for"] = cycle_start_date
             await self.async_save()
 
     async def async_mark_notify_result(self, success: bool) -> None:

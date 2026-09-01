@@ -223,6 +223,28 @@ def test_evaluate_carries_drift_assessment_into_blockers() -> None:
     assert state.drift.proposed_pack_start == date(2026, 8, 29)
 
 
+def test_awaiting_restart_pins_wait_restart_even_after_day_wraps() -> None:
+    """M8, v0.9.39 - day_in_pack() wraps back to day 1 the day after
+    WAIT_RESTART's one natural trigger day, regardless of whether a new
+    pack was actually confirmed. `awaiting_restart=True` must keep the
+    conversation pinned to WAIT_RESTART past that wrap, or the incident's
+    exact failure mode (silence mistaken for correct operation) recurs one
+    level up.
+    """
+    # today is 3 days past the natural wrap point (day 28 -> wraps to day 1,
+    # 2, 3 over the next three days) - without the override this would
+    # look like an ordinary early pill day with no open question at all.
+    today = date(2026, 7, 1) + __import__("datetime").timedelta(days=PACK_SIZE + PAUSE_DAYS + 2)
+    state = ps.evaluate(**_base_kwargs(today=today, awaiting_restart=True))
+    assert state.conversation == ps.CONV_WAIT_RESTART
+
+
+def test_awaiting_restart_false_leaves_normal_logic_on_a_wrapped_pill_day() -> None:
+    today = date(2026, 7, 1) + __import__("datetime").timedelta(days=PACK_SIZE + PAUSE_DAYS + 2)
+    state = ps.evaluate(**_base_kwargs(today=today, awaiting_restart=False))
+    assert state.conversation != ps.CONV_WAIT_RESTART
+
+
 def test_no_blocker_other_than_the_three_user_initiated_suppresses_reminder() -> None:
     """Structural guard (mandatory, IMPLEMENTATION-BRIEF.md A9): a future
     edit must not be able to quietly reintroduce a silent failure mode by

@@ -33,6 +33,17 @@ CONF_RESTOCK_DAYS_BEFORE = "restock_days_before"
 # the fixed fertile_window() calendar-day math) - nothing new to set there.
 CONF_PERIOD_HEADS_UP_DAYS = "period_heads_up_days"
 
+# Config / options keys - M8 conversation / drift (v0.9.39, see
+# IMPLEMENTATION-BRIEF.md / PARAMETERS-AND-UI.md section 2.2 and
+# NOTIFICATION-LOGIC-PLAN.md section 6.9). `pack_start_notify_time` is a
+# deliberately separate, morning time from `reminder_time` - ASK_PERIOD and
+# the stock check are "is the pack/pill in the drawer" preparation
+# questions, not the evening dose reminder itself.
+CONF_PACK_START_NOTIFY_TIME = "pack_start_notify_time"
+CONF_DRIFT_DETECTION_ENABLED = "drift_detection_enabled"
+CONF_WATCHDOG_DAYS = "watchdog_days"
+CONF_BLEED_OFFSET_DAYS = "bleed_offset_days"
+
 # Config / options keys - shared calendar (M5)
 CONF_SHARED_CALENDAR_CATEGORIES = "shared_calendar_categories"
 
@@ -68,6 +79,11 @@ DEFAULT_ESCALATION_REPEAT_MINUTES = 30
 DEFAULT_ESCALATION_MAX_COUNT = 3
 DEFAULT_RESTOCK_DAYS_BEFORE = 3
 DEFAULT_PERIOD_HEADS_UP_DAYS = 2  # 0 disables the "blížící se perioda" heads-up entirely
+
+DEFAULT_PACK_START_NOTIFY_TIME = "09:00:00"
+DEFAULT_DRIFT_DETECTION_ENABLED = True
+DEFAULT_WATCHDOG_DAYS = 3  # 0 disables
+DEFAULT_BLEED_OFFSET_DAYS = 2
 
 # How pushy the daily reminder + its escalation should be on the owner's
 # phone (v0.9.20) - only these two notifications; not supporters, not the
@@ -170,6 +186,18 @@ DETAIL_LEVELS = [DETAIL_GENERAL, DETAIL_DETAILED]
 # entry's storage/settings to act on. See notifications.py / __init__.py.
 ACTION_CONFIRM_PILL_PREFIX = "PERIODER_CONFIRM_PILL_"
 ACTION_POSTPONE_PILL_PREFIX = "PERIODER_POSTPONE_PILL_"
+# M8 (v0.9.39) - the ASK_PERIOD / WAIT_RESTART conversation and the
+# conditional stock check, PARAMETERS-AND-UI.md section 2.2. Reused across
+# more than one notification where the effect is identical (e.g.
+# ACTION_NO_PILLS_PREFIX answers both WAIT_RESTART's "Nemám balení" button
+# and the stock check's "Nemám" button - same underlying action).
+ACTION_PERIOD_STARTED_TODAY_PREFIX = "PERIODER_PERIOD_TODAY_"
+ACTION_PERIOD_NOT_YET_PREFIX = "PERIODER_PERIOD_NOT_YET_"
+ACTION_PACK_STARTED_PREFIX = "PERIODER_PACK_STARTED_"
+ACTION_STILL_PERIOD_PREFIX = "PERIODER_STILL_PERIOD_"
+ACTION_NO_PILLS_PREFIX = "PERIODER_NO_PILLS_"
+ACTION_CONFIRM_PILL_LATE_PREFIX = "PERIODER_CONFIRM_PILL_LATE_"
+ACTION_STOCK_OK_PREFIX = "PERIODER_STOCK_OK_"
 EVENT_MOBILE_APP_NOTIFICATION_ACTION = "mobile_app_notification_action"
 
 # Common symptoms for perioder.log_symptom (M2+).

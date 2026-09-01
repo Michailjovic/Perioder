@@ -24,7 +24,7 @@ from typing import Any
 from . import cycle_math as cm
 from . import pack_state as ps
 from . import pill_math as pm
-from .const import DOMAIN, SYMPTOMS
+from .const import CONF_BLEED_OFFSET_DAYS, CONF_DRIFT_DETECTION_ENABLED, DOMAIN, SYMPTOMS
 from .settings import effective_cycle_length, get_settings, get_supporters
 from .storage import PerioderData
 from .time_util import local_now, local_today
@@ -75,6 +75,9 @@ def _evaluate_pack_state(entry: ConfigEntry, data: PerioderData) -> ps.PackState
         last_period_start=data.last_period_start,
         last_period_end=data.last_period_end,
         drift_dismissed_for=data.notifications.get("drift_dismissed_for"),
+        drift_enabled=settings[CONF_DRIFT_DETECTION_ENABLED],
+        bleed_offset_days=settings[CONF_BLEED_OFFSET_DAYS],
+        awaiting_restart=contraception.get("awaiting_restart", False),
     )
 
 
