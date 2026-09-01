@@ -431,6 +431,27 @@ async def async_clear_owner_notification(hass: HomeAssistant, entry, tag: str) -
     await async_clear_notification(hass, device_id, tag)
 
 
+async def async_clear_supporter_notifications(
+    hass: HomeAssistant, entry, category: str, tag: str
+) -> None:
+    """Dismiss a tagged notification on every supporter subscribed to
+    `category` (v0.10.1).
+
+    The counterpart to `async_clear_owner_notification()` for the two
+    notification kinds that only ever reach supporters. Before this,
+    TAG_RESTOCK and TAG_LOW_STOCK were the only kinds with no proactive
+    clear at all: a stale "balení brzy dojde" push sat in the shade
+    indefinitely once the condition behind it had gone away, which reads as
+    a live warning and is the exact confusion the v0.9.37 tag work was
+    supposed to end. Same device lookup and same fail-soft behaviour as
+    `async_notify_supporters()`.
+    """
+    for supporter in get_supporters(entry):
+        if category not in supporter.get("categories", []):
+            continue
+        await async_clear_notification(hass, supporter["device_id"], tag)
+
+
 async def async_notify_owner(
     hass: HomeAssistant,
     entry,

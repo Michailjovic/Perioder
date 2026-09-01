@@ -1,73 +1,219 @@
-# Perioder v0.9.30 - JEDEN VIEW (single VIEW, not a whole-dashboard file).
+# Perioder v0.10.0 (M8) - JEDEN VIEW (single VIEW, not a whole-dashboard file).
 # Denní věci pro cyklus-ownera. Admin/diagnostika je v samostatném souboru
 # dashboard_test_admin.yaml jako DRUHÝ, samostatný dashboard.
 #
-# Design v0.9.14/15 - co se změnilo oproti v0.9.13:
-#   1. Celý obsah je teď v JEDNOM `vertical-stack`u. Bez toho si Lovelace
-#      masonry view karty samo přerovnává do víc sloupců podle šířky
-#      obrazovky (na širokém displeji to vypadalo "rozsypaně" - symptomy a
-#      kalendář skákaly do jiného sloupce než zbytek). Vertical-stack se
-#      počítá jako JEDNA karta, takže se pořadí shora dolů už nemění.
-#   2. Kalendář dole už neukazuje PMS (to je jen pro admina, viz
-#      dashboard_test_admin.yaml).
+# ── Návrh (PARAMETERS-AND-UI.md sekce 3) ──────────────────────────────────
+# Karta odpovídá na jedinou otázku: "je všechno v pořádku?"
 #
-# v0.9.30: kalendář dole je teď vlastní karta `custom:perioder-calendar-card`
-# (viz CALENDAR-CARD-ADR.md) místo vestavěné HA kalendářové karty - žádný
-# card-mod trik na výšku, žádné "barvy jsou jen nějak odlišené". Barvy jsou
-# pevné a admin je může upravit přes editor karty (tužka > upravit v GUI,
-# ne jen YAML). Tabletková ikonka je vidět i v den, kdy zrovna běží
-# perioda/plodné okno - dřív mizela za "+n more".
+#   1. STAVOVÁ VĚTA nahoře, která NIKDY neřekne jen "pauza". Vždycky řekne,
+#      co se děje A co přijde dál - "Pauza, nové platíčko 26. 9. (za 3 dny)".
+#      Tohle je přímý důsledek incidentu z 31. 8. 2026: engine tehdy mlčel
+#      správně, ale to ticho vypadalo identicky jako porucha. Stav, který
+#      pořád mluví, je to, co ten rozdíl dělá viditelným.
+#   2. HLAVNÍ AKCE se mění podle stavu - v den prášku "Vzala jsem",
+#      v pauze "Začala jsem nové platíčko" (kdyby začala dřív, než model
+#      čeká - to je přesně ta ruční korekce, co chyběla).
+#   3. "NĚCO CHYBÍ" - v normální den je celá sekce schovaná. Je to jediná
+#      věc, na kterou má reagovat, a řídí ji sensor.*_attention (M8 fáze A).
+#      Opravné ovládání žije uvnitř téhle sekce, ne v trvale viditelné části.
+#
+# Všechna zápisová tlačítka se PODRŽÍ, ne ťuknou - ať se nic nezapíše omylem
+# při scrollování.
+#
+# Celý obsah je v JEDNOM `vertical-stack`u (v0.9.14): bez toho si masonry
+# view karty přerovnává do víc sloupců podle šířky obrazovky.
 #
 # Setup:
 #   1. Integrace musí být pojmenovaná přesně "Test".
-#   2. Po instalaci/aktualizaci na v0.9.30 restartuj HA nebo znovu načti
-#      integraci (Nastavení > Zařízení a služby > Perioder > tři tečky >
-#      Znovu načíst) - jen tak se zaregistruje nová Lovelace resource s
-#      kartou.
+#   2. Po aktualizaci restartuj HA nebo znovu načti integraci (Nastavení >
+#      Zařízení a služby > Perioder > tři tečky > Znovu načíst) - jinak se
+#      nezaregistruje Lovelace resource s kalendářovou kartou a nevzniknou
+#      nové M8 entity.
 #   3. Nastavení > Ovládací panely > "Přidat ovládací panel" > "Nový panel
-#      od začátku" > otevřít > tužka (edit mode) > tři tečky > "Upravit v
-#      YAML" (edituje jen tenhle jeden view).
+#      od začátku" > otevřít > tužka > tři tečky > "Upravit v YAML".
 #   4. Smaž, co tam je, vlož celý tenhle soubor. Ulož.
 #
-# Pokud používáš jiný název integrace než "Test", nahraď "test" ve všech
-# entity_id níže svým vlastním slugem (zkontroluj Developer Tools > States).
+# Jiný název integrace než "Test" = nahraď "test" ve všech entity_id svým
+# slugem (zkontroluj Vývojářské nástroje > Stavy).
 
 title: Cyklus
 path: perioder-test
 cards:
   - type: vertical-stack
     cards:
+      # ── 1. Stavová věta ─────────────────────────────────────────────────
+      # Nikdy neřekne jen "pauza" - vždycky i co přijde dál a kdy.
       - type: markdown
         content: >-
-          🌷 Tlačítka níž **podrž** prstem (nestačí jen ťuknout) - ať se nic
-          nezapíše omylem, když jen scrolluješ. Periodu zapiš, jakmile
-          začne/skončí, klidně i zpětně, pokud to zapomeneš hned ten den.
+          {%- set st = states('sensor.test_contraception_status') %}
+          {%- set pdr = 'sensor.test_pack_days_remaining' %}
+          {%- set np = state_attr(pdr, 'next_pack_start') %}
+          {%- set pin = state_attr(pdr, 'pause_ends_in') %}
+          {%- set num = 'number.test_pill_number_today' %}
+          {%- set n = states(num) %}
+          {%- set total = state_attr(num, 'max') %}
+          {%- set skip = is_state('switch.test_skip_current_pack', 'on') %}
+          {%- set npd = as_datetime(np) if np not in [none, 'None', 'unknown'] else none %}
+          {%- set npf = (npd.day ~ '. ' ~ npd.month ~ '.') if npd else '?' %}
+          {%- set dnu = 'den' if (pin | int) == 1 else ('dny' if (pin | int) < 5 else 'dní') %}
+          {%- set kolikata = (n ~ '. z ' ~ total) if (n not in ['unknown','unavailable','None',''] and total) else '' %}
+          {%- set posledni = ' (poslední z platíčka)' if (n not in ['unknown','unavailable','None',''] and total and n | int == total | int) else '' %}
+          {%- if skip %}
+          ### ⏭️ Toto platíčko vynecháváš
 
-      - type: markdown
-        content: >-
-          {% set s = states('sensor.test_contraception_status') %}
-          {% set map = {
-            'pending': '⏳ Čeká se, až si dnes vezmeš tabletu',
-            'taken': '✅ Dnešní tableta potvrzená',
-            'missed': '💭 Dnešní tableta zatím nepotvrzená',
-            'paused': '🌙 Dnes je pauza, tablety netřeba',
-            'inactive': '💤 Sledování antikoncepce je vypnuté'
-          } %}
-          ### {{ map.get(s, s) }}
+          Nové začíná **{{ npf }}**{{ ' (za ' ~ pin ~ ' ' ~ dnu ~ ')' if pin else '' }}. Cyklus se sleduje dál.
+          {%- elif st == 'inactive' %}
+          ### 💤 Sledování antikoncepce je vypnuté
 
-      - type: tile
-        entity: button.test_confirm_pill_taken
-        name: Podrž pro potvrzení prášku
-        icon: mdi:pill
-        color: pink
-        tap_action:
-          action: none
-        hold_action:
-          action: perform-action
-          perform_action: button.press
-          target:
-            entity_id: button.test_confirm_pill_taken
+          Cyklus a perioda se sledují dál.
+          {%- elif st == 'paused' and pin is not none and pin | int <= 1 %}
+          ### 🌙 Pauza končí
 
+          **Zítra** začíná nové platíčko ({{ npf }}).
+          {%- elif st == 'paused' %}
+          ### 🌙 Pauza, tablety netřeba
+
+          Nové platíčko **{{ npf }}**{{ ' (za ' ~ pin ~ ' ' ~ dnu ~ ')' if pin else '' }}.
+          {%- elif st == 'taken' %}
+          ### ✅ Dnešní tableta potvrzená
+
+          {{ kolikata }}{{ posledni }}
+          {%- elif st == 'pending' %}
+          ### ⏳ Čeká se na dnešní tabletu
+
+          {{ kolikata }}{{ posledni }}
+          {%- elif st == 'missed' %}
+          ### 💭 Dnešní tableta zatím nepotvrzená
+
+          {{ kolikata }}{{ posledni }}
+          {%- else %}
+          ### {{ st }}
+          {%- endif %}
+
+      # ── 2. Hlavní akce ──────────────────────────────────────────────────
+      # V den prášku: potvrdit dávku.
+      - type: conditional
+        conditions:
+          - condition: state
+            entity: sensor.test_contraception_status
+            state_not: paused
+          - condition: state
+            entity: sensor.test_contraception_status
+            state_not: inactive
+        card:
+          type: tile
+          entity: button.test_confirm_pill_taken
+          name: Podrž pro potvrzení prášku
+          icon: mdi:pill
+          color: pink
+          tap_action:
+            action: none
+          hold_action:
+            action: perform-action
+            perform_action: button.press
+            target:
+              entity_id: button.test_confirm_pill_taken
+
+      # V pauze: ruční start nového platíčka, kdyby začala dřív, než model
+      # čeká. Nastavení "kolikátá tableta" na 1 přepočítá pack_start_date na
+      # dnešek (number.py, PARAMETERS-AND-UI.md 2.1) - jedno podržení, žádný
+      # date picker, žádná otázka na paměť.
+      - type: conditional
+        conditions:
+          - condition: state
+            entity: sensor.test_contraception_status
+            state: paused
+          - condition: state
+            entity: switch.test_skip_current_pack
+            state: "off"
+        card:
+          type: tile
+          entity: number.test_pill_number_today
+          name: Podrž = začínám nové platíčko dnes
+          icon: mdi:package-variant
+          color: green
+          tap_action:
+            action: none
+          hold_action:
+            action: perform-action
+            perform_action: number.set_value
+            target:
+              entity_id: number.test_pill_number_today
+            data:
+              value: 1
+
+      # ── 3. "Něco chybí" - v normální den celé schované ───────────────────
+      - type: conditional
+        conditions:
+          - condition: numeric_state
+            entity: sensor.test_attention
+            above: 0
+        card:
+          type: markdown
+          content: >-
+            ### ⚠️ Něco chybí ({{ states('sensor.test_attention') }})
+
+            {%- set items = state_attr('sensor.test_attention', 'items') or [] %}
+            {%- for i in items %}
+
+            - **{{ i.message }}** _{{ i.fix_hint }}_
+            {%- endfor %}
+            {%- set d = state_attr('sensor.test_attention', 'drift') %}
+            {%- if d and d.proposed_pack_start %}
+
+
+            _Návrh opravy: začátek platíčka na {{ as_datetime(d.proposed_pack_start).day }}. {{ as_datetime(d.proposed_pack_start).month }}._
+            {%- endif %}
+
+      # Opravné ovládání - jen když je co opravovat.
+      - type: conditional
+        conditions:
+          - condition: numeric_state
+            entity: sensor.test_attention
+            above: 0
+        card:
+          type: vertical-stack
+          cards:
+            - type: horizontal-stack
+              cards:
+                - type: tile
+                  entity: number.test_pill_number_today
+                  name: Kolikátou tabletu dnes beru
+                  icon: mdi:counter
+                  color: amber
+                - type: tile
+                  entity: date.test_log_pill_for_date
+                  name: Doplnit tabletu za den
+                  icon: mdi:calendar-check
+                  color: amber
+            - type: horizontal-stack
+              cards:
+                - type: tile
+                  entity: button.test_undo_pill_today
+                  name: Podrž = zrušit dnešní potvrzení
+                  icon: mdi:undo
+                  color: grey
+                  tap_action:
+                    action: none
+                  hold_action:
+                    action: perform-action
+                    perform_action: button.press
+                    target:
+                      entity_id: button.test_undo_pill_today
+                - type: tile
+                  entity: button.test_bought_pack
+                  name: Podrž = koupila jsem balení
+                  icon: mdi:package-variant-closed-plus
+                  color: green
+                  tap_action:
+                    action: none
+                  hold_action:
+                    action: perform-action
+                    perform_action: button.press
+                    target:
+                      entity_id: button.test_bought_pack
+
+      # ── 4. Perioda ──────────────────────────────────────────────────────
       - type: horizontal-stack
         cards:
           - type: tile
@@ -94,6 +240,7 @@ cards:
             icon: mdi:calendar-heart
             color: purple
 
+      # ── 5. Nastavení, co si smí měnit sama ──────────────────────────────
       - type: horizontal-stack
         cards:
           - type: tile
@@ -111,81 +258,28 @@ cards:
         entity: select.test_notification_intensity
         name: Jak moc naléhavě upozornit
         icon: mdi:volume-vibrate
-        color: amber
 
+      # ── 6. Jen když je potřeba ──────────────────────────────────────────
+      # Dvouúrovňový model "prášky neberu" (NOTIFICATION-LOGIC-PLAN.md 6.5):
+      # vynechat JEDNO platíčko (samo se zruší při dalším cyklu) vs. vypnout
+      # sledování natrvalo. Obojí nechává cyklus/periodu/PMS běžet dál.
       - type: markdown
-        content: "### 💜 Jak se dnes cítíš? (podrž pro zapsání)"
+        content: "### 🔕 Jen když je potřeba"
 
-      # M8 phase C (v0.9.40) - "Něco chybí" section (PARAMETERS-AND-UI.md
-      # section 3): hidden entirely on a normal day, only sensor.*_attention
-      # (M8 phase A) and the correction controls it points at live here -
-      # never on the always-visible part of the card above.
-      - type: conditional
-        conditions:
-          - condition: numeric_state
-            entity: sensor.test_attention
-            above: 0
-        card:
-          type: markdown
-          content: >-
-            ### ⚠️ Něco chybí ({{ states('sensor.test_attention') }})
+      - type: horizontal-stack
+        cards:
+          - type: tile
+            entity: switch.test_skip_current_pack
+            name: Vynechat toto platíčko
+            icon: mdi:skip-next-circle-outline
+            color: grey
+          - type: tile
+            entity: switch.test_pause_notifications
+            name: Pozastavit upozornění
+            icon: mdi:bell-off-outline
+            color: grey
 
-            {% for item in state_attr('sensor.test_attention', 'items') or [] %}
-            - {{ item.message }} _{{ item.fix_hint }}_
-            {% endfor %}
-
-      - type: conditional
-        conditions:
-          - condition: numeric_state
-            entity: sensor.test_attention
-            above: 0
-        card:
-          type: vertical-stack
-          cards:
-            - type: horizontal-stack
-              cards:
-                - type: tile
-                  entity: number.test_pill_number_today
-                  name: Kolikátá tableta dnes
-                  icon: mdi:pill
-                  color: amber
-                - type: tile
-                  entity: date.test_log_pill_for_date
-                  name: Zapsat tabletu za den
-                  icon: mdi:calendar-check
-                  color: amber
-            - type: horizontal-stack
-              cards:
-                - type: tile
-                  entity: button.test_undo_pill_today
-                  name: Zrušit dnešní potvrzení
-                  icon: mdi:undo
-                  color: grey
-                  tap_action:
-                    action: none
-                  hold_action:
-                    action: perform-action
-                    perform_action: button.press
-                    target:
-                      entity_id: button.test_undo_pill_today
-                - type: tile
-                  entity: button.test_bought_pack
-                  name: Koupeno nové balení
-                  icon: mdi:package-variant-closed-plus
-                  color: green
-                  tap_action:
-                    action: none
-                  hold_action:
-                    action: perform-action
-                    perform_action: button.press
-                    target:
-                      entity_id: button.test_bought_pack
-            - type: tile
-              entity: switch.test_skip_current_pack
-              name: Vynechat toto balení
-              icon: mdi:skip-next-circle-outline
-              color: grey
-
+      # ── 7. Symptomy ─────────────────────────────────────────────────────
       - type: markdown
         content: "### 💜 Jak se dnes cítíš? (podrž pro zapsání)"
 
@@ -245,15 +339,17 @@ cards:
 
       - type: markdown
         content: >-
-          {% set sym = states('sensor.test_last_symptom') %}
-          {% set map = {
+          {%- set sym = states('sensor.test_last_symptom') %}
+          {%- set map = {
             'cramps': 'křeče', 'headache': 'bolest hlavy',
             'low_energy': 'nízká energie', 'mood_change': 'změna nálady'
           } %}
-          {% if sym not in ['unknown', 'unavailable', ''] %}
+          {%- if sym not in ['unknown', 'unavailable', ''] %}
           Naposledy zapsáno: **{{ map.get(sym, sym) }}**
-          {% endif %}
+          {%- endif %}
 
+      # ── 8. Kalendář ─────────────────────────────────────────────────────
+      # PMS tu záměrně není - to je jen pro admina (dashboard_test_admin.yaml).
       - type: custom:perioder-calendar-card
         title: Kalendář cyklu
         entities:

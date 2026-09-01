@@ -374,16 +374,37 @@ def assess_drift(
     # this past the current cycle, or historical noise (see increment C's
     # repair tooling) generates endless false positives (landmine 4).
     window_start = today - timedelta(days=total - 1)
+
+    def _taken_on_pause(day: date) -> bool:
+        entry = pill_log.get(day.isoformat())
+        if entry is None or entry.get("status") != "taken":
+            return False
+        return not pm.is_pill_day(
+            pm.day_in_pack(pack_start_date, day, pack_size, pause_days), pack_size
+        )
+
+    # v0.10.1: walk BACKWARDS from today and take the start of the most
+    # recent CONTIGUOUS run - not the globally earliest hit in the window.
+    # Confirmed live 2026-09-01: the forward "keep the earliest" scan let a
+    # single stray confirmation hijack the whole proposal. With
+    # pack_start_date=2026-08-07 and real hits on 29/30/31 Aug (which
+    # correctly imply 29 Aug), an isolated entry on 6 Aug - a day the model
+    # happens to call day 28, the last day of the *previous* modelled pause -
+    # won, and D1 proposed 2026-08-06: more than three weeks off. That is
+    # not an edge case: it is the normal state right after any pack-start
+    # correction, and after any historical backfill (increment C's repair
+    # tooling), which is exactly when drift detection matters most.
     earliest_taken_on_pause: date | None = None
-    scan_day = window_start
-    while scan_day <= today:
-        entry = pill_log.get(scan_day.isoformat())
-        if entry is not None and entry.get("status") == "taken":
-            scan_day_in_pack = pm.day_in_pack(pack_start_date, scan_day, pack_size, pause_days)
-            if not pm.is_pill_day(scan_day_in_pack, pack_size):
-                if earliest_taken_on_pause is None or scan_day < earliest_taken_on_pause:
-                    earliest_taken_on_pause = scan_day
-        scan_day += timedelta(days=1)
+    scan_day = today
+    while scan_day >= window_start:
+        if _taken_on_pause(scan_day):
+            earliest_taken_on_pause = scan_day
+            previous = scan_day - timedelta(days=1)
+            while previous >= window_start and _taken_on_pause(previous):
+                earliest_taken_on_pause = previous
+                previous -= timedelta(days=1)
+            break
+        scan_day -= timedelta(days=1)
 
     if earliest_taken_on_pause is not None:
         proposed = pm.current_pack_start(earliest_taken_on_pause, today, pack_size, pause_days)

@@ -1,46 +1,84 @@
-# Perioder v0.9.30 - JEDEN VIEW, SAMOSTATNÝ druhý dashboard (ne záložka) -
-# admin/diagnostika: PMS okno, podporovatelé, korekce dat, testovací
-# notifikace, pauza notifikací, kalendáře. Denní věci pro cyklus-ownera
-# jsou v dashboard_test.yaml.
+# Perioder v0.10.0 (M8) - JEDEN VIEW, SAMOSTATNÝ druhý dashboard (ne záložka).
+# Admin/diagnostika: stav modelu, drift, opravné nástroje, PMS okno,
+# podporovatelé, testovací notifikace, kalendáře. Denní věci pro
+# cyklus-ownera jsou v dashboard_test.yaml.
 #
-# v0.9.30: přehledový kalendář (perioda/plodné dny/PMS/pauza/tabletka) je
-# teď vlastní karta `custom:perioder-calendar-card` (viz
-# CALENDAR-CARD-ADR.md) místo vestavěné HA kalendářové karty - pevné,
-# admin-volitelné barvy per kategorie a tabletková ikonka, co nikdy
-# nezmizí za "+n more". Vyžaduje restart/reload integrace po update na
-# v0.9.30, ať se zaregistruje nová Lovelace resource. Detailní kalendář
-# (vč. potvrzení prášků) a sdílený kalendář zůstávají na vestavěné kartě -
-# jsou to jednotlivé entity, nemají barevný konflikt mezi kategoriemi,
-# který nová karta řeší.
+# ── Čím se liší od jejího dashboardu ──────────────────────────────────────
+# U ní je všechno opravné ovládání schované, dokud sensor.*_attention neřekne,
+# že je co řešit. Tady je viditelné VŽDYCKY - admin potřebuje vidět i stav,
+# který zrovna není problém, aby poznal, že se něco chystá.
 #
-# Setup: stejný postup jako u dashboard_test.yaml - založ DRUHÝ, nový
-# dashboard od začátku, "Upravit v YAML" (jeden view), vlož celý tenhle
-# soubor.
+# Nová sekce v M8 je "Sedí model s realitou?". Incident z 31. 8. 2026 byl přesně
+# tenhle druh chyby: pack_start_date byl o jednu fázi platíčka vedle, engine
+# proto správně mlčel, a rozpor (perioda zapsaná 5 dní PŘED začátkem modelové
+# pauzy, což na kombinované antikoncepci nejde) ležel v databázi přes týden,
+# protože se na něj nikdo nedíval. Ta karta je teď to místo, kam se dívat.
 #
-# Pokud používáš jiný název integrace než "Test", nahraď "test" ve všech
-# entity_id níže svým vlastním slugem (zkontroluj Developer Tools > States).
+# Setup: stejný postup jako u dashboard_test.yaml - založ DRUHÝ, nový dashboard
+# od začátku, "Upravit v YAML" (jeden view), vlož celý tenhle soubor.
+#
+# Jiný název integrace než "Test" = nahraď "test" ve všech entity_id svým
+# slugem (zkontroluj Vývojářské nástroje > Stavy).
 
 title: Admin
 path: perioder-test-admin
 cards:
   - type: vertical-stack
     cards:
+      # ── 1. Sedí model s realitou? ───────────────────────────────────────
+      # První karta na stránce schválně. Tohle je otázka, kterou v srpnu
+      # nikdo nepoložil.
       - type: markdown
         content: >-
-          **Perioder v0.9.30.** Tenhle dashboard je pro admina, ne pro
-          cyklus-ownera - proto tu je PMS okno, podporovatelé, testovací
-          notifikace a korekce dat, co se v běžném dni neřeší. "Datum začátku
-          balení" slouží jen na výslovné nastavení/opravu (stejně jako "Zapsat
-          začátek periody") - nastaví se jednou a dny/pauzy/připomínky se pak
-          počítají samy dokola, nemusí se nastavovat znovu každý cyklus.
-          "Testovací notifikace" pošle push okamžitě, bez ohledu na čas
-          připomínky - dobré na ověření, že `owner_notify_device` a Companion
-          app fungují. Přehledový kalendář dole má vlastní barvy per kategorii
-          (uprav přes tužku/editor karty) a tabletkovou ikonku, co je vidět i
-          v den, kdy běží perioda/plodnost. "Kalendář cyklu (detailní)" navíc
-          zpětně ukazuje, kdy byl prášek skutečně potvrzený (a o kolik pozdě);
-          "Sdílený kalendář" ukazuje jen generické "Citlivé období" bloky bez
-          detailu podle zaškrtnutých kategorií v Configure.
+          {%- set att = 'sensor.test_attention' %}
+          {%- set d = state_attr(att, 'drift') %}
+          {%- set items = state_attr(att, 'items') or [] %}
+          {%- set pdr = 'sensor.test_pack_days_remaining' %}
+          {%- set np = state_attr(pdr, 'next_pack_start') %}
+          {%- set pin = state_attr(pdr, 'pause_ends_in') %}
+          {%- set num = 'number.test_pill_number_today' %}
+          {%- set n = states(num) %}
+          {%- set total = state_attr(num, 'max') %}
+          {%- set ps = states('date.test_pack_start_date') %}
+          {%- set dnu = 'den' if (pin | int) == 1 else ('dny' if (pin | int) < 5 else 'dní') %}
+
+          {%- set lps = states('date.test_last_period_start') %}
+          {%- if d %}
+          ## 🚨 Model možná nesedí
+
+          **Signál:** {{ d.evidence }} _(jistota: {{ d.confidence }})_
+
+          {% if d.proposed_pack_start -%}
+          **Návrh:** posunout začátek platíčka na **{{ as_datetime(d.proposed_pack_start).day }}. {{ as_datetime(d.proposed_pack_start).month }}. {{ as_datetime(d.proposed_pack_start).year }}**
+          (teď je {{ ps }}). Potvrď tlačítkem v notifikaci, nebo ručně přepiš
+          "Datum začátku platíčka" níž.
+          {%- else -%}
+          Konkrétní návrh není - jen "něco nesedí". Zkontroluj ručně.
+          {%- endif %}
+          {%- elif items | length > 0 %}
+          ## ⚠️ Otevřené položky ({{ items | length }})
+
+          {% for i in items -%}
+          - **{{ i.id }}** — {{ i.message }} _{{ i.fix_hint }}_
+          {% endfor -%}
+          {%- else %}
+          ## ✅ Model sedí, nic otevřeného
+          {%- endif %}
+
+
+          ---
+
+          **Začátek platíčka:** {{ ps }} &nbsp;·&nbsp; **dnes je tableta:**
+          {{ n if n not in ['unknown','unavailable','None',''] else '– (pauza)' }}{{ ' z ' ~ total if total else '' }}
+          &nbsp;·&nbsp; **další platíčko:**
+          {{ (as_datetime(np).day ~ '. ' ~ as_datetime(np).month ~ '.') if np not in [none,'None','unknown'] else '–' }}{{ ' (za ' ~ pin ~ ' ' ~ dnu ~ ')' if pin else '' }}
+
+          **Zapsaný začátek periody:** {{ lps }} &nbsp;·&nbsp; **konec:**
+          {{ states('date.test_last_period_end') }}
+
+          _Ruční kontrola, která by v srpnu stačila: zapsaný začátek periody
+          musí padnout DO pauzy platíčka (typicky 2.–3. den pauzy). Když padne
+          mimo, model je špatně._
 
       - type: glance
         title: Stav cyklu
@@ -54,12 +92,22 @@ cards:
           - entity: sensor.test_next_period
             name: Další perioda (dny)
 
-      - type: gauge
-        entity: sensor.test_cycle_day
-        name: Den cyklu
-        min: 1
-        max: 40
-        needle: true
+      - type: entities
+        title: Antikoncepce
+        entities:
+          - entity: sensor.test_contraception_status
+            name: Stav dnes
+          - entity: sensor.test_pack_days_remaining
+            name: Zbývá dní aktivních tablet
+          - entity: number.test_pill_number_today
+            name: Kolikátá tableta dnes (přepis = přepočet pack_start_date)
+          - entity: binary_sensor.test_pill_taken_today
+            name: Dnešní dávka potvrzená
+          - entity: number.test_pills_in_stock
+            name: Zásoba tablet doma
+          - entity: sensor.test_attention
+            name: Otevřené položky
+            secondary_info: last-changed
 
       - type: entities
         title: Ostatní senzory
@@ -67,83 +115,99 @@ cards:
           - entity: binary_sensor.test_period_active
             name: Perioda probíhá
           - entity: binary_sensor.test_pms_active
-            name: "PMS okno (admin pohled - nezobrazuje se cyklus-ownerovi)"
+            name: "PMS okno (jen admin pohled)"
             secondary_info: last-changed
-
-      - type: entities
-        title: Antikoncepce
-        entities:
-          - entity: sensor.test_contraception_status
-            name: Stav dnes
-          - entity: sensor.test_pack_days_remaining
-            name: Zbývá dní v balení
           - entity: binary_sensor.test_contraception_active
             name: Sledování aktivní
-          - entity: number.test_pills_in_stock
-            name: Zásoba prášků doma
-          - entity: sensor.test_attention
-            name: "Něco chybí (viz atributy)"
 
+      # ── 2. Ovládání a korekce ───────────────────────────────────────────
       - type: entities
-        title: "Ovládání a oprava (M8 fáze C, v0.9.40) - vždy viditelné, na jejím dashboardu jen podmíněně"
+        title: "Zápis a korekce dat"
         entities:
+          - entity: date.test_pack_start_date
+            name: "Datum začátku platíčka (korekce / zpětné zapsání)"
           - entity: date.test_last_period_start
             name: Zapsat začátek periody
           - entity: date.test_last_period_end
             name: Zapsat konec periody
-          - entity: select.test_pms_override
-            name: PMS přebití
-          - entity: button.test_confirm_pill_taken
-            name: Potvrdit prášek
-          - entity: number.test_pill_number_today
-            name: Kolikátá tableta dnes (počítá pack_start_date zpětně)
           - entity: date.test_log_pill_for_date
-            name: Zapsat tabletu za konkrétní den
+            name: "Doplnit tabletu za konkrétní den (zpětně)"
+          - entity: button.test_confirm_pill_taken
+            name: Potvrdit dnešní tabletu
           - entity: button.test_undo_pill_today
             name: Zrušit dnešní potvrzení
           - entity: button.test_bought_pack
-            name: Koupeno nové balení (+pack_size ks)
+            name: "Koupeno balení (+pack_size ks do zásoby)"
+          - entity: select.test_pms_override
+            name: PMS přebití
+
+      - type: entities
+        title: "Režim a notifikace"
+        entities:
           - entity: switch.test_skip_current_pack
-            name: Vynechat toto balení
+            name: "Vynechat toto platíčko (samo se zruší dalším cyklem)"
           - entity: switch.test_contraception_active
-            name: Sledování antikoncepce zapnuto
-          - entity: date.test_pack_start_date
-            name: Datum začátku balení (jen korekce/zpětné zapsání)
-          - entity: button.test_test_notification
-            name: "Testovací notifikace (obchází čas připomínky)"
+            name: "Sledování antikoncepce (vypnuto = neberu natrvalo)"
           - entity: switch.test_pause_notifications
-            name: Pozastavit notifikace
+            name: Pozastavit všechny notifikace
           - entity: time.test_reminder_time
             name: Čas denní připomínky
           - entity: select.test_notification_intensity
             name: Intenzita upozornění
+          - entity: button.test_test_notification
+            name: "Testovací notifikace (obchází čas připomínky)"
 
+      # ── 3. Diagnostika notifikačního enginu ─────────────────────────────
       - type: markdown
-        title: "Oprava historických dat (perioder.set_pill_log_range / export_pill_log / undo_pill_taken)"
+        title: Poslední kontrola enginu
         content: >-
-          Volej z Nástroje pro vývojáře > Akce - viz PARAMETERS-AND-UI.md
-          sekce 5 pro postup (nejdřív export_pill_log, pak set_pill_log_range
-          s "cleared" na nedůvěryhodný úsek, nakonec číslo skladu nastavit
-          jednou ručně). `adjust_stock` je default `false` - nikdy
-          nezapočítávej sklad hromadně.
-
-      - type: entities
-        title: Diagnostika notifikací
-        entities:
-          - entity: sensor.test_notification_debug
-            name: Poslední výsledek kontroly
-            secondary_info: last-changed
-
-      - type: markdown
-        title: Detail poslední kontroly
-        content: >-
-          {% set e = 'sensor.test_notification_debug' %}
-          **Kontrola proběhla:** {{ state_attr(e, 'checked_at') or '–' }}
-
+          {%- set e = 'sensor.test_notification_debug' %}
           **Výsledek:** {{ states(e) }}
+
+          **Proběhla:** {{ state_attr(e, 'checked_at') or '–' }}
 
           **Další kontrola:** {{ state_attr(e, 'next_check_at') or '–' }}
           ({{ state_attr(e, 'next_check_reason') or '–' }})
+
+
+          _Trace teď říká i které pravidlo se trefilo, stav konverzace
+          (ask_period / wait_restart) a aktivní blockery - takže odpovídá na
+          "je tohle ticho správně?", ne jen "běží kód?"._
+
+      # ── 4. Oprava historických dat ──────────────────────────────────────
+      - type: markdown
+        title: "Oprava historie (Vývojářské nástroje > Akce)"
+        content: >-
+          Pořadí kroků (PARAMETERS-AND-UI.md sekce 5.4):
+
+
+          1. **`perioder.export_pill_log`** → CSV do `www/`, stáhneš na
+          `/local/<soubor>.csv`. Má navíc sloupce `modelled_day_in_pack` a
+          `modelled_is_pill_day` počítané z *aktuálního* `pack_start_date` -
+          špatný model se pozná jako nesoulad sloupců, nemusíš to odvozovat
+          z hlavy. **Tímhle vždycky začni.**
+
+          2. Oprav `pack_start_date`, pokud nesedí.
+
+          3. **`perioder.set_pill_log_range`** se `status: cleared` na úsek,
+          o kterém nikdo nic neví. Prázdno je poctivější záznam než
+          dohadovaný `taken` i než `missed`.
+
+          4. Totéž se `status: taken` na úsek, kterým si je jistá.
+
+          5. **`number.test_pills_in_stock`** nastav **jednou** na skutečný
+          počet na poličce.
+
+          6. Znovu `export_pill_log` a zkontroluj sloupce.
+
+
+          ⚠️ **`adjust_stock` nech na `false`** (default). Odečíst 21 tablet
+          kvůli jedné historické opravě skoro nikdy není to, co chceš -
+          narovnej log a sklad nastav ručně jedním číslem.
+
+
+          ⚠️ Doplněné záznamy mají `logged_at: null` - jsou to rekonstrukce,
+          ne pozorování, takže se u nich nepočítá zpoždění vůči připomínce.
 
       - type: entities
         title: Symptomy
@@ -163,16 +227,18 @@ cards:
       - type: markdown
         title: Podporovatelé
         content: >-
-          {% set s = state_attr('sensor.test_supporters', 'supporters') or [] %}
-          {% if s | length == 0 %}
-          Zatím žádní podporovatelé - přidej je v Nastavení > Zařízení a služby >
-          Perioder > Konfigurovat.
-          {% else %}
-          {% for supporter in s %}
-          - **{{ supporter.device_id }}** ({{ supporter.detail_level }}): {{ supporter.categories }}
-          {% endfor %}
-          {% endif %}
+          {%- set s = state_attr('sensor.test_supporters', 'supporters') or [] %}
+          {%- if s | length == 0 %}
+          Zatím žádní - přidej je v Nastavení > Zařízení a služby > Perioder >
+          Konfigurovat.
+          {%- else %}
+          {%- for supporter in s %}
 
+          - **{{ supporter.device_id }}** ({{ supporter.detail_level }}): {{ supporter.categories }}
+          {%- endfor %}
+          {%- endif %}
+
+      # ── 5. Kalendáře ────────────────────────────────────────────────────
       - type: custom:perioder-calendar-card
         title: Kalendář cyklu (přehled)
         entities:
@@ -194,7 +260,7 @@ cards:
         entities:
           - calendar.test_cycle_calendar
         initial_view: dayGridMonth
-        title: Kalendář cyklu (detailní, vč. potvrzení prášků)
+        title: "Kalendář cyklu (detailní, vč. potvrzení prášků)"
         card_mod:
           style: |
             ha-card {
@@ -205,7 +271,7 @@ cards:
         entities:
           - calendar.test_shared_calendar
         initial_view: dayGridMonth
-        title: Sdílený kalendář (bez detailu)
+        title: "Sdílený kalendář (bez detailu)"
         card_mod:
           style: |
             ha-card {

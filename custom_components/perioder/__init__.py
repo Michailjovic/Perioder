@@ -1140,11 +1140,11 @@ async def _async_check_contraception_notifications(
     # pack_start_date meant this notification only ever fired once, for the
     # very first pack, and then silently never again for any later
     # automatic cycle.
-    if (
-        pm.is_pill_day(state.day, pack_size)
-        and days_left <= settings[CONF_RESTOCK_DAYS_BEFORE]
-        and notif_state["restock_notified_for"] != current_cycle_start
-    ):
+    restock_tag = notifications.notification_tag(entry.entry_id, notifications.TAG_RESTOCK)
+    restock_due = (
+        pm.is_pill_day(state.day, pack_size) and days_left <= settings[CONF_RESTOCK_DAYS_BEFORE]
+    )
+    if restock_due and notif_state["restock_notified_for"] != current_cycle_start:
         await notifications.async_notify_supporters(
             hass,
             entry,
@@ -1152,22 +1152,44 @@ async def _async_check_contraception_notifications(
             title="Perioder",
             general_message="Antikoncepční balení brzy dojde.",
             detailed_message=f"Antikoncepční balení brzy dojde - zbývá {days_left} dní aktivních tablet.",
-            data={
-                "tag": notifications.notification_tag(entry.entry_id, notifications.TAG_RESTOCK),
-                "group": notifications.NOTIFICATION_GROUP,
-            },
+            data={"tag": restock_tag, "group": notifications.NOTIFICATION_GROUP},
         )
         await data.async_mark_restock_notified(current_cycle_start)
         side_notes.append("odesláno upozornění na docházející balení")
+    elif not restock_due and (
+        notif_state["restock_notification_active"]
+        # Self-heal for pushes sent BEFORE v0.10.1: they predate the
+        # "is it showing" flag, so the only evidence they went out is the
+        # dedup key. Same self-healing approach v0.9.37 took for the pill
+        # reminder - a fix that only helps notifications sent after the fix
+        # leaves the actual stale ones on the phone forever. One-shot:
+        # async_mark_restock_notification_cleared() nulls the dedup key.
+        or notif_state["restock_notified_for"] is not None
+    ):
+        # v0.10.1: the pack is no longer running out (pause reached, or
+        # pack_start_date corrected) - take the push back down. Until this,
+        # TAG_RESTOCK and TAG_LOW_STOCK were the only kinds with no
+        # proactive clear, so a stale "balení brzy dojde" sat in the
+        # supporters' shades forever and read as a live warning. Hit live
+        # 2026-09-01: the wrong pack model pinned pack_days_remaining at 0,
+        # the notice fired, and it was still showing long after the model
+        # was fixed. See notifications.py's module note.
+        await notifications.async_clear_supporter_notifications(
+            hass, entry, CATEGORY_CONTRACEPTION_RESTOCK, restock_tag
+        )
+        await data.async_mark_restock_notification_cleared()
+        side_notes.append("zhasnuto neaktuální upozornění na docházející balení")
 
     # -- physical stock low, once until restocked (v0.8.0) -----------------
     # Separate signal from the pack-days-remaining check above: that one is
     # about the *current pack* (its active days are running out); this one
     # is about the real count in number.*_pills_in_stock (is there actually a
     # next pack at home, or is it time to buy more).
-    if data.pills_in_stock <= settings[CONF_LOW_STOCK_THRESHOLD] and not notif_state["low_stock_notified"]:
+    low_stock_tag = notifications.notification_tag(entry.entry_id, notifications.TAG_LOW_STOCK)
+    low_stock_due = data.pills_in_stock <= settings[CONF_LOW_STOCK_THRESHOLD]
+    if low_stock_due and not notif_state["low_stock_notified"]:
         low_stock_data = {
-            "tag": notifications.notification_tag(entry.entry_id, notifications.TAG_LOW_STOCK),
+            "tag": low_stock_tag,
             "group": notifications.NOTIFICATION_GROUP,
         }
         await notifications.async_notify_owner(
@@ -1189,6 +1211,22 @@ async def _async_check_contraception_notifications(
         )
         await data.async_mark_low_stock_notified()
         side_notes.append("odesláno upozornění na nízkou zásobu")
+    elif not low_stock_due and (
+        notif_state["low_stock_notification_active"]
+        # Same pre-v0.10.1 self-heal as the restock branch above.
+        or notif_state["low_stock_notified"]
+    ):
+        # v0.10.1, same reasoning as the restock clear above. Note this
+        # cannot key off `low_stock_notified`: async_set_pills_in_stock()
+        # resets that the moment the admin confirms a new count, while the
+        # old push is still showing - hence the separate "is it showing"
+        # flag in storage.py.
+        await notifications.async_clear_owner_notification(hass, entry, low_stock_tag)
+        await notifications.async_clear_supporter_notifications(
+            hass, entry, CATEGORY_CONTRACEPTION_RESTOCK, low_stock_tag
+        )
+        await data.async_mark_low_stock_notification_cleared()
+        side_notes.append("zhasnuto neaktuální upozornění na nízkou zásobu")
 
     # -- B5: conditional stock check, day before the new pack ---------------
     # Only if stock is actually short - with a healthy count this never

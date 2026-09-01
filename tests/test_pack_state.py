@@ -412,3 +412,79 @@ def test_assess_watchdog_silent_while_skipped_does_not_fire() -> None:
         )
         is None
     )
+
+
+# ---------------------------------------------------------------------------
+# v0.10.1 - D1 must use the most recent CONTIGUOUS run, not the earliest hit
+# ---------------------------------------------------------------------------
+
+
+def _taken(*days: date) -> dict:
+    return {d.isoformat(): {"status": "taken", "logged_at": None} for d in days}
+
+
+def test_d1_isolated_old_hit_does_not_hijack_the_proposal() -> None:
+    """Found live 2026-09-01, on Michael's real instance.
+
+    The forward "keep the earliest hit in the window" scan let one stray
+    confirmation decide the whole proposal. Real data: pack_start_date was
+    the wrong 2026-08-07, doses were confirmed on 29/30/31 Aug (correctly
+    implying a 29 Aug pack start), and a single isolated entry sat on
+    6 Aug - a day the wrong model happens to call day 28, the last day of
+    the *previous* modelled pause. D1 returned 2026-08-06, more than three
+    weeks off.
+
+    This is not an edge case: an isolated hit near the far edge of the
+    window is the normal state right after a pack-start correction and
+    after any historical backfill, which is exactly when drift detection
+    is load-bearing.
+    """
+    result = ps.assess_drift(
+        pack_start_date=date(2026, 8, 7),
+        today=date(2026, 9, 1),
+        pack_size=PACK_SIZE,
+        pause_days=PAUSE_DAYS,
+        pill_log=_taken(
+            date(2026, 8, 6),  # isolated, near the window's far edge
+            date(2026, 8, 29),
+            date(2026, 8, 30),
+            date(2026, 8, 31),  # the real, contiguous run
+        ),
+        last_period_start=date(2026, 8, 23),
+    )
+    assert result is not None
+    assert result.confidence == ps.CONFIDENCE_HIGH
+    assert result.proposed_pack_start == date(2026, 8, 29)
+
+
+def test_d1_takes_the_start_of_the_run_not_its_end() -> None:
+    """The run itself still resolves to its earliest day, so a pack started
+    three days ago is proposed as three days ago, not as today.
+    """
+    result = ps.assess_drift(
+        pack_start_date=date(2026, 8, 7),
+        today=date(2026, 9, 1),
+        pack_size=PACK_SIZE,
+        pause_days=PAUSE_DAYS,
+        pill_log=_taken(date(2026, 8, 29), date(2026, 8, 30), date(2026, 8, 31)),
+        last_period_start=None,
+    )
+    assert result is not None
+    assert result.proposed_pack_start == date(2026, 8, 29)
+
+
+def test_d1_silent_once_the_pack_start_is_corrected() -> None:
+    """The end state of the live cleanup: with pack_start_date corrected to
+    29 Aug and the previous pack's pause (22-28 Aug) cleared of the
+    over-broad backfill, nothing should be flagged any more.
+    """
+    taken = _taken(*(date(2026, 8, d) for d in list(range(6, 22)) + [29, 30, 31]))
+    result = ps.assess_drift(
+        pack_start_date=date(2026, 8, 29),
+        today=date(2026, 9, 1),
+        pack_size=PACK_SIZE,
+        pause_days=PAUSE_DAYS,
+        pill_log=taken,
+        last_period_start=date(2026, 8, 23),
+    )
+    assert result is None

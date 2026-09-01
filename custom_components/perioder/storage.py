@@ -77,6 +77,14 @@ class NotificationState(TypedDict):
     last_escalation_at: str | None  # isoformat datetime of the last escalation sent
     restock_notified_for: str | None  # start date of the pack+pause cycle already notified about restock
     low_stock_notified: bool  # already warned about pills_in_stock being low (v0.8.0)
+    # v0.10.1 - "is a push of this kind currently SHOWING on a phone", which is
+    # deliberately NOT the same thing as the dedup flags above. Setting
+    # number.*_pills_in_stock re-arms `low_stock_notified` (see
+    # async_set_pills_in_stock) while the old push is still sitting in the
+    # shade, so one flag cannot answer both "may I send again?" and "is there
+    # something to clear?". These two answer the second question.
+    restock_notification_active: bool
+    low_stock_notification_active: bool
     snoozed_until: str | None  # isoformat datetime; reminder/escalation muted until then (v0.8.0)
     # v0.9.29 - dedup keys for the cycle transition notifications (see
     # __init__.py's _async_check_cycle_notifications()). Same
@@ -151,6 +159,8 @@ def _default_notifications() -> NotificationState:
         "last_escalation_at": None,
         "restock_notified_for": None,
         "low_stock_notified": False,
+        "restock_notification_active": False,
+        "low_stock_notification_active": False,
         "snoozed_until": None,
         "period_notified_for": None,
         "pms_notified_for": None,
@@ -610,11 +620,38 @@ class PerioderData:
         """
         if self.data:
             self.data["notifications"]["restock_notified_for"] = cycle_start_date
+            self.data["notifications"]["restock_notification_active"] = True
             await self.async_save()
 
     async def async_mark_low_stock_notified(self) -> None:
         if self.data:
             self.data["notifications"]["low_stock_notified"] = True
+            self.data["notifications"]["low_stock_notification_active"] = True
+            await self.async_save()
+
+    async def async_mark_restock_notification_cleared(self) -> None:
+        """The restock push has been dismissed - and re-arm the dedup key
+        (v0.10.1). Safe to re-arm within the same cycle: `days_left` only
+        decreases inside a pack, so once the send condition has gone false
+        it cannot become true again before the cycle key itself changes.
+        """
+        if self.data:
+            self.data["notifications"]["restock_notification_active"] = False
+            self.data["notifications"]["restock_notified_for"] = None
+            await self.async_save()
+
+    async def async_mark_low_stock_notification_cleared(self) -> None:
+        """The low-stock push has been dismissed (v0.10.1).
+
+        Also clears `low_stock_notified`, which is what makes this a
+        one-shot: the caller's pre-v0.10.1 self-heal branch keys off that
+        flag, so leaving it set would re-clear on every single scheduler
+        run forever. Stock is above the threshold whenever this runs, so
+        re-arming the warning is the correct state anyway.
+        """
+        if self.data:
+            self.data["notifications"]["low_stock_notification_active"] = False
+            self.data["notifications"]["low_stock_notified"] = False
             await self.async_save()
 
     async def async_mark_period_notified(self, next_period_date_key: str) -> None:

@@ -5,6 +5,68 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/); see `ANALYZA-A-ROADMAP.md`
 section 8 for what the pre-1.0.0 range means for this project specifically.
 
+## [0.10.1] - 2026-09-01
+
+### Fixed
+
+- **`pack_state.assess_drift()` D1 now uses the most recent *contiguous run*
+  of doses confirmed on modelled pause days, not the earliest such day
+  anywhere in the scan window.** The spec (`NOTIFICATION-LOGIC-PLAN.md`
+  6.3) always said "the earliest day in the most recent contiguous run";
+  the contiguity half was lost in implementation, and the forward
+  "keep the earliest hit" scan let a single stray confirmation decide the
+  entire proposal.
+
+  Found live 2026-09-01 on real data: with the (wrong) `pack_start_date` of
+  2026-08-07, doses confirmed on 29/30/31 Aug correctly imply a 29 Aug pack
+  start - but one isolated entry on 6 Aug, a day that model happens to call
+  day 28 (the last day of the *previous* modelled pause), won the scan and
+  D1 proposed **2026-08-06**, more than three weeks off.
+
+  This is not an edge case. An isolated hit near the far edge of the window
+  is the normal state right after any pack-start correction and after any
+  historical backfill via `perioder.set_pill_log_range` - which is exactly
+  when drift detection is supposed to be trustworthy. D1 now walks
+  backwards from today, takes the first hit, and extends backwards through
+  the contiguous run. Regression tests added in `tests/test_pack_state.py`.
+
+- **The restock and low-stock notifications are now taken back down when the
+  condition behind them goes away.** They were the only two notification
+  kinds with no proactive clear at all: `async_clear_owner_notification()`
+  was wired up for the pill reminder, the conversation prompts and the
+  drift notice, but never for `TAG_RESTOCK` / `TAG_LOW_STOCK`. A tag makes
+  the next push of the same kind *replace* the previous one - it never
+  makes a stale one disappear on its own.
+
+  Hit live 2026-09-01: a wrong pack model pinned `pack_days_remaining` at 0,
+  so "Antikoncepční balení brzy dojde" fired and was still sitting in the
+  shade long after the model had been corrected, reading as a live warning.
+  Exactly the confusion the v0.9.37 tag work was meant to end, just never
+  applied to these two kinds. Restock clears once the pack is no longer
+  running out; low stock clears once the count is back above
+  `low_stock_threshold`.
+
+  Includes the same **self-heal for notifications sent before this version**
+  that v0.9.37 used - a fix that only helps future notifications leaves the
+  actual stale ones on the phone forever. Pre-0.10.1 pushes have no "is it
+  showing" flag, so the existing dedup state (`restock_notified_for` /
+  `low_stock_notified`) is taken as evidence one went out, and it is
+  cleared once on the first run after upgrading.
+
+### Added
+
+- `notifications.async_clear_supporter_notifications()` - the counterpart to
+  `async_clear_owner_notification()` for notification kinds that only ever
+  reach supporters.
+- `NotificationState.restock_notification_active` /
+  `low_stock_notification_active` - "is a push of this kind currently
+  showing", deliberately separate from the existing dedup flags.
+  `async_set_pills_in_stock()` re-arms `low_stock_notified` the moment an
+  admin confirms a new count, while the old push is still on the phone, so
+  one flag cannot answer both "may I send again?" and "is there something
+  to clear?". Both are backfilled by `async_load()`'s existing `setdefault`
+  pass - no migration.
+
 ## [0.10.0] - 2026-09-01
 
 ### Added
