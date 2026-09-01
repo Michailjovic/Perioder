@@ -1,0 +1,261 @@
+"""Unit tests for pack_state.py - pure functions, no Home Assistant needed.
+
+The mandatory case list is NOTIFICATION-LOGIC-PLAN.md section 9 /
+IMPLEMENTATION-BRIEF.md A9. The August 2026 incident regression test is the
+one that must never silently pass again - see project memory
+perioder-pack-drift-incident.md.
+"""
+from __future__ import annotations
+
+from datetime import date
+
+from custom_components.perioder import pack_state as ps
+
+PACK_SIZE = 21
+PAUSE_DAYS = 7
+
+
+def _base_kwargs(**overrides):
+    kwargs = dict(
+        active=True,
+        pack_start_date=date(2026, 7, 1),
+        today=date(2026, 7, 5),
+        pack_size=PACK_SIZE,
+        pause_days=PAUSE_DAYS,
+        pill_log={},
+        pills_in_stock=20,
+        low_stock_threshold=5,
+        skip_pack_for=None,
+        notifications_paused=False,
+        last_period_start=None,
+    )
+    kwargs.update(overrides)
+    return kwargs
+
+
+def test_incident_regression_d2_proposes_normalised_date() -> None:
+    """The August 2026 incident, asserted against ground truth.
+
+    Alina confirmed on 2026-09-01 that she took the first pill of the
+    current pack on 2026-08-29 - that is the value this must produce, NOT
+    the raw back-computed 2026-08-01 (one or more cycles in the past).
+    """
+    result = ps.assess_drift(
+        pack_start_date=date(2026, 8, 7),
+        last_period_start=date(2026, 8, 23),
+        pack_size=21,
+        pause_days=7,
+        today=date(2026, 9, 1),
+        pill_log={},
+    )
+    assert result is not None
+    assert result.confidence == ps.CONFIDENCE_MEDIUM
+    assert result.proposed_pack_start == date(2026, 8, 29)
+
+
+def test_d1_confirmed_dose_on_modelled_pause_day_is_high_confidence() -> None:
+    pack_start = date(2026, 7, 1)
+    today = date(2026, 7, 25)  # day 25 -> pause day under 21/7
+    pill_log = {today.isoformat(): {"status": "taken", "logged_at": None}}
+
+    result = ps.assess_drift(
+        pack_start_date=pack_start,
+        last_period_start=None,
+        pack_size=PACK_SIZE,
+        pause_days=PAUSE_DAYS,
+        today=today,
+        pill_log=pill_log,
+    )
+    assert result is not None
+    assert result.confidence == ps.CONFIDENCE_HIGH
+    assert result.proposed_pack_start == today
+
+
+def test_d2_negative_bleed_inside_pause_window_yields_none() -> None:
+    # Correct pack_start_date (2026-08-01): pause runs 22-28 Aug, and the
+    # bleed on 23 Aug is pause day 2 - textbook, no drift.
+    result = ps.assess_drift(
+        pack_start_date=date(2026, 8, 1),
+        last_period_start=date(2026, 8, 23),
+        pack_size=21,
+        pause_days=7,
+        today=date(2026, 9, 1),
+        pill_log={},
+    )
+    assert result is None
+
+
+def test_d2_negative_inactive_yields_none_regardless_of_dates() -> None:
+    result = ps.assess_drift(
+        pack_start_date=date(2026, 8, 7),
+        last_period_start=date(2026, 8, 23),
+        pack_size=21,
+        pause_days=7,
+        today=date(2026, 9, 1),
+        pill_log={},
+        active=False,
+    )
+    assert result is None
+
+
+def test_continuous_regimen_pause_days_zero_yields_none_from_both_signals() -> None:
+    pill_log = {date(2026, 7, 10).isoformat(): {"status": "taken", "logged_at": None}}
+    result = ps.assess_drift(
+        pack_start_date=date(2026, 7, 1),
+        last_period_start=date(2026, 8, 23),
+        pack_size=28,
+        pause_days=0,
+        today=date(2026, 9, 1),
+        pill_log=pill_log,
+    )
+    assert result is None
+
+
+def test_drift_dismissed_for_current_cycle_suppresses_result() -> None:
+    cycle_start = ps.pm.current_pack_start(date(2026, 8, 7), date(2026, 9, 1), 21, 7)
+    result = ps.assess_drift(
+        pack_start_date=date(2026, 8, 7),
+        last_period_start=date(2026, 8, 23),
+        pack_size=21,
+        pause_days=7,
+        today=date(2026, 9, 1),
+        pill_log={},
+        drift_dismissed_for=cycle_start.isoformat(),
+    )
+    assert result is None
+
+
+def test_evaluate_pill_day_phase_and_no_conversation() -> None:
+    state = ps.evaluate(**_base_kwargs())
+    assert state.phase == ps.PHASE_PILL
+    assert state.day == 5
+    assert state.conversation == ps.CONV_NONE
+    assert state.pause_ends_in is None
+    assert not state.reminder_suppressed
+
+
+def test_evaluate_pause_phase_sets_pause_ends_in() -> None:
+    state = ps.evaluate(**_base_kwargs(today=date(2026, 7, 25)))  # day 25, pause
+    assert state.phase == ps.PHASE_PAUSE
+    assert state.pause_ends_in == 4  # next pack starts 2026-07-29, 4 days from 2026-07-25
+    assert state.next_pack_start == date(2026, 7, 29)
+
+
+def test_evaluate_ask_period_conversation() -> None:
+    # day 22 (first pause day), no confirmed period yet this cycle.
+    state = ps.evaluate(**_base_kwargs(today=date(2026, 7, 22)))
+    assert state.conversation == ps.CONV_ASK_PERIOD
+
+
+def test_evaluate_ask_period_not_raised_once_period_confirmed_this_cycle() -> None:
+    state = ps.evaluate(
+        **_base_kwargs(today=date(2026, 7, 22), last_period_start=date(2026, 7, 23))
+    )
+    assert state.conversation == ps.CONV_NONE
+
+
+def test_evaluate_wait_restart_conversation_wins_over_ask_period() -> None:
+    # day 28 (last pause day) - WAIT_RESTART must win even though ASK_PERIOD
+    # would also technically apply; "at most one open question at a time".
+    state = ps.evaluate(**_base_kwargs(today=date(2026, 7, 28)))
+    assert state.conversation == ps.CONV_WAIT_RESTART
+
+
+def test_evaluate_skip_switch_suppresses_and_self_clears_next_cycle() -> None:
+    cycle_start = ps.pm.current_pack_start(date(2026, 7, 1), date(2026, 7, 5), PACK_SIZE, PAUSE_DAYS)
+    state = ps.evaluate(**_base_kwargs(skip_pack_for=cycle_start.isoformat()))
+    assert state.phase == ps.PHASE_SKIPPED
+    assert state.reminder_suppressed
+
+    # Advance past the cycle boundary - the OLD skip_pack_for value no
+    # longer matches the new cycle's key, so it un-suppresses automatically.
+    next_cycle_today = date(2026, 7, 5) + __import__("datetime").timedelta(days=PACK_SIZE + PAUSE_DAYS)
+    state_next_cycle = ps.evaluate(**_base_kwargs(today=next_cycle_today, skip_pack_for=cycle_start.isoformat()))
+    assert state_next_cycle.phase != ps.PHASE_SKIPPED
+    assert not state_next_cycle.reminder_suppressed
+
+
+def test_evaluate_inactive_suppresses_reminder() -> None:
+    state = ps.evaluate(**_base_kwargs(active=False, pack_start_date=None))
+    assert state.phase == ps.PHASE_INACTIVE
+    assert state.reminder_suppressed
+
+
+def test_evaluate_notifications_paused_suppresses_reminder() -> None:
+    state = ps.evaluate(**_base_kwargs(notifications_paused=True))
+    assert state.reminder_suppressed
+
+
+def test_evaluate_no_pills_blocks_but_does_not_suppress() -> None:
+    state = ps.evaluate(**_base_kwargs(pills_in_stock=0))
+    ids = {b.id for b in state.blockers}
+    assert "no_pills" in ids
+    assert not state.reminder_suppressed
+
+
+def test_evaluate_missed_yesterday_blocker() -> None:
+    # today = day 5, yesterday (day 4) was a pill day with no log entry.
+    state = ps.evaluate(**_base_kwargs(today=date(2026, 7, 5)))
+    ids = {b.id for b in state.blockers}
+    assert "missed_yesterday" in ids
+
+
+def test_evaluate_missed_yesterday_absent_when_confirmed() -> None:
+    yesterday = date(2026, 7, 4)
+    state = ps.evaluate(
+        **_base_kwargs(pill_log={yesterday.isoformat(): {"status": "taken", "logged_at": None}})
+    )
+    ids = {b.id for b in state.blockers}
+    assert "missed_yesterday" not in ids
+
+
+def test_evaluate_carries_drift_assessment_into_blockers() -> None:
+    state = ps.evaluate(
+        **_base_kwargs(
+            pack_start_date=date(2026, 8, 7),
+            today=date(2026, 9, 1),
+            last_period_start=date(2026, 8, 23),
+        )
+    )
+    ids = {b.id for b in state.blockers}
+    assert "pack_drift" in ids
+    assert state.drift is not None
+    assert state.drift.proposed_pack_start == date(2026, 8, 29)
+
+
+def test_no_blocker_other_than_the_three_user_initiated_suppresses_reminder() -> None:
+    """Structural guard (mandatory, IMPLEMENTATION-BRIEF.md A9): a future
+    edit must not be able to quietly reintroduce a silent failure mode by
+    adding a new suppressing blocker. Only these three id's may ever set
+    suppresses_reminder=True.
+    """
+    allowed = {"notifications_paused", "contraception_inactive", "pack_skipped"}
+
+    scenarios = [
+        _base_kwargs(),
+        _base_kwargs(today=date(2026, 7, 22)),
+        _base_kwargs(today=date(2026, 7, 25)),
+        _base_kwargs(today=date(2026, 7, 28)),
+        _base_kwargs(today=date(2026, 7, 31)),
+        _base_kwargs(pills_in_stock=0),
+        _base_kwargs(notifications_paused=True),
+        _base_kwargs(active=False, pack_start_date=None),
+        _base_kwargs(
+            skip_pack_for=ps.pm.current_pack_start(
+                date(2026, 7, 1), date(2026, 7, 5), PACK_SIZE, PAUSE_DAYS
+            ).isoformat()
+        ),
+        _base_kwargs(
+            pack_start_date=date(2026, 8, 7),
+            today=date(2026, 9, 1),
+            last_period_start=date(2026, 8, 23),
+        ),
+    ]
+    for kwargs in scenarios:
+        state = ps.evaluate(**kwargs)
+        for blocker in state.blockers:
+            if blocker.suppresses_reminder:
+                assert blocker.id in allowed, (
+                    f"unexpected suppressing blocker '{blocker.id}' - "
+                    "silence must only ever come from an explicit user switch"
+                )

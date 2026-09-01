@@ -5,6 +5,60 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/); see `ANALYZA-A-ROADMAP.md`
 section 8 for what the pre-1.0.0 range means for this project specifically.
 
+## [0.9.38] - 2026-09-01
+
+### Added
+
+- M8 phase A (see `IMPLEMENTATION-BRIEF.md`, `NOTIFICATION-LOGIC-PLAN.md`,
+  `PARAMETERS-AND-UI.md`) - visibility only, **no behaviour change**: the
+  reminder/escalation/restock/missed-dose logic sends exactly what it did
+  in 0.9.37. Written after the 2026-08-31 incident where
+  `pack_start_date` drifted six days off reality and the engine went
+  silent for a week without anything being able to say so.
+  - New pure module `pack_state.py` (`evaluate()` / `assess_drift()`, no
+    Home Assistant imports, fully unit tested - `tests/test_pack_state.py`)
+    - the single place deciding pack phase, the `ask_period`/`wait_restart`
+    conversation state, blockers, and drift signals D1 (a confirmed dose on
+    a modelled pause day) / D2 (bleeding outside the modelled pause window,
+    normalised through `pill_math.current_pack_start()`) / D3 (unexplained
+    silence). Includes the incident itself as a permanent regression test,
+    asserted against Alina's confirmed ground truth (pack start 2026-08-29).
+  - `sensor.*_attention` - state = number of open items, attributes carry
+    each item's message/fix hint plus the raw drift assessment. On the
+    main device card, not diagnostic.
+  - `sensor.*_pack_days_remaining` gained `next_pack_start` /
+    `pause_ends_in` attributes, so a dashboard can show
+    "Pauza, nové platíčko 4. 9. (za 3 dny)" instead of a bare "paused" -
+    the incident's silence was *correct* and looked identical to a bug.
+  - `sensor.*_phase` / `sensor.*_fertility` / `sensor.*_next_period` and
+    both calendar entities now derive the cycle length from the active
+    contraception regimen (`pack_size + pause_days`) instead of the
+    separately configured `cycle_length` setting, whenever contraception
+    is active and `pause_days > 0` - removes a whole class of silent
+    inconsistency (e.g. `cycle_length: 28` next to a 24/4 regimen). See
+    `settings.effective_cycle_length()`.
+  - The notification-engine debug trace (`sensor.*_notification_debug`)
+    now names the pack's phase, the open conversation, every active
+    blocker, and whether drift is suspected on every run - the incident's
+    own `"dnes je pauza balení, není co připomínat"` was true and still
+    useless, because it didn't say which pause, until when, or whether
+    anything corroborated it.
+  - Invariant I5: `notifications.async_notify_owner()` now tracks
+    consecutive failed sends to the owner's device and raises a stable-id
+    admin `persistent_notification` at 2+ in a row - a send that silently
+    no-ops is worse than no notification, because everything else in the
+    debug trace still happily reports success.
+
+### Fixed
+
+- `date.*_last_period_start` / `date.*_last_period_end` /
+  `date.*_pack_start_date` never called `data.async_request_reschedule()`
+  after writing, unlike `time.py`/`select.py`/`switch.py`/`button.py`.
+  `pack_start_date` is the single most consequential value in the whole
+  integration, and setting it only took effect at whatever wake was
+  already pending (up to the 6h heartbeat) instead of immediately. Found
+  while writing `IMPLEMENTATION-BRIEF.md`.
+
 ## [0.9.37] - 2026-08-29
 
 ### Fixed

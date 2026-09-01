@@ -232,12 +232,17 @@ def _legacy_notify_service(hass: HomeAssistant, device_id: str) -> str | None:
 
 async def async_send_to_device(
     hass: HomeAssistant, device_id: str, title: str, message: str, *, data: dict[str, Any] | None = None
-) -> None:
+) -> bool:
     """Send a notification to a device_id, or log a warning if it can't be resolved.
 
     `data` is passed straight through as the legacy service's own `data`
     field - e.g. `{"actions": pill_actions(entry_id)}` for actionable
     buttons, or an `INTENSITY_DATA` entry for channel/importance/push.
+
+    Returns whether a legacy service was actually found and called (M8, A7)
+    - `async_notify_owner()` uses this to feed invariant I5's consecutive-
+    failure counter. Supporter/clear-notification callers ignore the return
+    value; a bad/stale target for one of them shouldn't block anything else.
     """
     service = _legacy_notify_service(hass, device_id)
     if service is None:
@@ -246,12 +251,50 @@ async def async_send_to_device(
             device_id,
             title,
         )
-        return
+        return False
 
     payload: dict[str, Any] = {"title": title, "message": message}
     if data:
         payload["data"] = data
     await hass.services.async_call("notify", service, payload, blocking=False)
+    return True
+
+
+async def _async_track_owner_notify_result(hass: HomeAssistant, entry, perioder_data, success: bool) -> None:
+    """Invariant I5 (NOTIFICATION-LOGIC-PLAN.md section 4) - a send that
+    silently no-ops is worse than no notification, because the debug trace
+    happily reports success for everything *around* it. Counts consecutive
+    failed owner sends in storage and raises/dismisses a stable-id
+    `persistent_notification` (admin-facing) at >= 2 in a row - the same
+    "update the same notification in place" pattern
+    `_async_update_debug_trace()` uses in __init__.py.
+
+    Wrapped in its own try/except: this bookkeeping must never be the
+    reason a notification call raises.
+    """
+    try:
+        await perioder_data.async_mark_notify_result(success)
+        failures = perioder_data.notifications.get("notify_failures", 0)
+        notification_id = f"perioder_notify_failure_{entry.entry_id}"
+        if failures >= 2:
+            await hass.services.async_call(
+                "persistent_notification",
+                "create",
+                {
+                    "title": f"Perioder – {entry.title}: odesílání ownerovi selhává",
+                    "message": (
+                        f"Posledních {failures} pokusů o odeslání push notifikace ownerovi selhalo - "
+                        "zkontroluj owner_notify_device v Nastavení > Zařízení a služby > Perioder."
+                    ),
+                    "notification_id": notification_id,
+                },
+            )
+        else:
+            await hass.services.async_call(
+                "persistent_notification", "dismiss", {"notification_id": notification_id}
+            )
+    except Exception:  # noqa: BLE001 - see docstring
+        _LOGGER.exception("Perioder: could not update notify-failure tracking for '%s'", entry.title)
 
 
 async def async_clear_notification(hass: HomeAssistant, device_id: str, tag: str) -> None:
@@ -280,9 +323,22 @@ async def async_clear_owner_notification(hass: HomeAssistant, entry, tag: str) -
 
 
 async def async_notify_owner(
-    hass: HomeAssistant, entry, title: str, message: str, *, data: dict[str, Any] | None = None
+    hass: HomeAssistant,
+    entry,
+    title: str,
+    message: str,
+    *,
+    data: dict[str, Any] | None = None,
+    perioder_data: Any | None = None,
 ) -> None:
-    """Notify the cycle owner's own device, if one is configured."""
+    """Notify the cycle owner's own device, if one is configured.
+
+    `perioder_data` (M8, A7) - pass the entry's `PerioderData` to feed
+    invariant I5's consecutive-failure counter from the *service
+    resolution* outcome specifically (not from "no device configured at
+    all", a distinct and already-visible setup issue). Callers that don't
+    need failure tracking (or don't have a PerioderData handy) can omit it.
+    """
     device_id = get_settings(entry).get(CONF_OWNER_NOTIFY_DEVICE)
     if not device_id:
         _LOGGER.debug(
@@ -291,7 +347,9 @@ async def async_notify_owner(
             title,
         )
         return
-    await async_send_to_device(hass, device_id, title, message, data=data)
+    sent = await async_send_to_device(hass, device_id, title, message, data=data)
+    if perioder_data is not None:
+        await _async_track_owner_notify_result(hass, entry, perioder_data, sent)
 
 
 async def async_notify_supporters(

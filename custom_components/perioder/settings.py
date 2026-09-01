@@ -10,7 +10,7 @@ setup) is the fallback before that.
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
 
@@ -52,6 +52,10 @@ from .const import (
 )
 
 
+if TYPE_CHECKING:
+    from .storage import PerioderData
+
+
 def get_settings(entry: ConfigEntry) -> dict[str, Any]:
     """Return the effective settings for a cycle owner's config entry."""
 
@@ -86,3 +90,27 @@ def get_settings(entry: ConfigEntry) -> dict[str, Any]:
 def get_supporters(entry: ConfigEntry) -> list[dict[str, Any]]:
     """Return the supporters configured for a cycle owner's config entry."""
     return entry.options.get("supporters", entry.data.get("supporters", []))
+
+
+def effective_cycle_length(entry: ConfigEntry, data: "PerioderData") -> int:
+    """The cycle length to actually use right now (M8, A4).
+
+    While contraception is `active` and `pause_days > 0`, the withdrawal
+    bleed recurs every `pack_size + pause_days` days *by construction* - the
+    pack rhythm IS the cycle in that case, so deriving it removes a whole
+    class of silent inconsistency (e.g. a configured `cycle_length: 28` next
+    to a 24/4 regimen, which used to just be wrong and nobody would notice).
+    Falls back to the configured `CONF_CYCLE_LENGTH` when contraception is
+    off, or for a continuous regimen (`pause_days == 0`, where there is no
+    withdrawal bleed to derive anything from). See
+    PARAMETERS-AND-UI.md section 1 (Tier 1) for the full reasoning.
+
+    Every sensor/calendar/notification-check call site that used to read
+    `settings[CONF_CYCLE_LENGTH]` directly now calls this instead - see
+    IMPLEMENTATION-BRIEF.md A4 for the full list of call sites.
+    """
+    settings = get_settings(entry)
+    contraception = data.contraception
+    if contraception.get("active") and settings[CONF_PAUSE_DAYS] > 0:
+        return settings[CONF_PACK_SIZE] + settings[CONF_PAUSE_DAYS]
+    return settings[CONF_CYCLE_LENGTH]

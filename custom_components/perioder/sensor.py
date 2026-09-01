@@ -19,10 +19,13 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import slugify
 
+from typing import Any
+
 from . import cycle_math as cm
+from . import pack_state as ps
 from . import pill_math as pm
 from .const import DOMAIN, SYMPTOMS
-from .settings import get_settings, get_supporters
+from .settings import effective_cycle_length, get_settings, get_supporters
 from .storage import PerioderData
 from .time_util import local_now, local_today
 
@@ -43,7 +46,35 @@ async def async_setup_entry(
             LastSymptomSensor(entry, data),
             SupportersSensor(entry, data),
             NotificationDebugSensor(entry, data),
+            AttentionSensor(entry, data),
         ]
+    )
+
+
+def _evaluate_pack_state(entry: ConfigEntry, data: PerioderData) -> ps.PackState:
+    """Shared by AttentionSensor and PackDaysRemainingSensor (M8, A5/A6) so
+    the two entities can never disagree about what the pack is doing - both
+    call `pack_state.evaluate()`, never their own bespoke math. See
+    pack_state.py's module docstring.
+    """
+    settings = get_settings(entry)
+    contraception = data.contraception
+    return ps.evaluate(
+        active=contraception["active"],
+        pack_start_date=(
+            date.fromisoformat(contraception["pack_start_date"]) if contraception["pack_start_date"] else None
+        ),
+        today=local_today(),
+        pack_size=settings["pack_size"],
+        pause_days=settings["pause_days"],
+        pill_log=contraception["pill_log"],
+        pills_in_stock=data.pills_in_stock,
+        low_stock_threshold=settings["low_stock_threshold"],
+        skip_pack_for=contraception.get("skip_pack_for"),
+        notifications_paused=data.notifications["paused"],
+        last_period_start=data.last_period_start,
+        last_period_end=data.last_period_end,
+        drift_dismissed_for=data.notifications.get("drift_dismissed_for"),
     )
 
 
@@ -114,7 +145,7 @@ class PhaseSensor(_PerioderSensorBase):
             return None
         settings = get_settings(self._entry)
         day = cm.cycle_day(last_start, local_today())
-        return cm.phase(day, settings["cycle_length"], settings["period_duration"])
+        return cm.phase(day, effective_cycle_length(self._entry, self._data), settings["period_duration"])
 
 
 class FertilitySensor(_PerioderSensorBase):
@@ -131,9 +162,8 @@ class FertilitySensor(_PerioderSensorBase):
         last_start = self._last_start
         if last_start is None:
             return None
-        settings = get_settings(self._entry)
         day = cm.cycle_day(last_start, local_today())
-        return cm.fertility(day, settings["cycle_length"])
+        return cm.fertility(day, effective_cycle_length(self._entry, self._data))
 
 
 class NextPeriodSensor(_PerioderSensorBase):
@@ -149,8 +179,7 @@ class NextPeriodSensor(_PerioderSensorBase):
         last_start = self._last_start
         if last_start is None:
             return None
-        settings = get_settings(self._entry)
-        return cm.days_until_next_period(last_start, settings["cycle_length"], local_today())
+        return cm.days_until_next_period(last_start, effective_cycle_length(self._entry, self._data), local_today())
 
 
 class ContraceptionStatusSensor(_PerioderSensorBase):
@@ -215,6 +244,22 @@ class PackDaysRemainingSensor(_PerioderSensorBase):
         day = pm.day_in_pack(pack_start, local_today(), settings["pack_size"], settings["pause_days"])
         return pm.days_until_pack_ends(day, settings["pack_size"])
 
+    @property
+    def extra_state_attributes(self) -> dict[str, str | int | None]:
+        """M8, A6 - so the dashboard/status line can say e.g. "Pauza, nové
+        platíčko 4. 9. (za 3 dny)" instead of a bare "paused", which is
+        exactly the silence that hid the 2026-08-31 incident. See
+        pack_state.PackState.next_pack_start / pause_ends_in.
+        """
+        contraception = self._data.contraception
+        if not contraception["active"] or not contraception["pack_start_date"]:
+            return {}
+        state = _evaluate_pack_state(self._entry, self._data)
+        return {
+            "next_pack_start": state.next_pack_start.isoformat() if state.next_pack_start else None,
+            "pause_ends_in": state.pause_ends_in,
+        }
+
 
 class LastSymptomSensor(_PerioderSensorBase):
     """Which symptom (see const.SYMPTOMS) was logged most recently, and when."""
@@ -271,6 +316,50 @@ class SupportersSensor(_PerioderSensorBase):
                 for supporter in get_supporters(self._entry)
             ]
         }
+
+
+class AttentionSensor(_PerioderSensorBase):
+    """M8 - "is everything OK?" sensor (A5). State = number of open items
+    (an integer, so a dashboard can compare it against 0), attributes carry
+    the list plus the raw drift assessment. NOT EntityCategory.DIAGNOSTIC -
+    unlike NotificationDebugSensor above, this belongs on the main card
+    (PARAMETERS-AND-UI.md section 3's "Něco chybí" section) - it's the one
+    thing the cycle owner is ever meant to react to.
+    """
+
+    _attr_native_unit_of_measurement = "položek"
+
+    def __init__(self, entry: ConfigEntry, data: PerioderData) -> None:
+        super().__init__(entry, data, "attention")
+
+    @property
+    def native_value(self) -> int:
+        return len(_evaluate_pack_state(self._entry, self._data).blockers)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        state = _evaluate_pack_state(self._entry, self._data)
+        items = [
+            {"id": b.id, "severity": b.severity, "message": b.message, "fix_hint": b.fix_hint}
+            for b in state.blockers
+        ]
+        most_severe: str | None = None
+        if items:
+            order = {ps.SEVERITY_BLOCK: 0, ps.SEVERITY_WARN: 1, ps.SEVERITY_INFO: 2}
+            most_severe = min(state.blockers, key=lambda b: order[b.severity]).id
+        drift: dict[str, Any] | None = None
+        if state.drift is not None:
+            drift = {
+                "confidence": state.drift.confidence,
+                "evidence": state.drift.evidence,
+                "offset_days": state.drift.offset_days,
+                "proposed_pack_start": (
+                    state.drift.proposed_pack_start.isoformat()
+                    if state.drift.proposed_pack_start
+                    else None
+                ),
+            }
+        return {"items": items, "most_severe": most_severe, "drift": drift}
 
 
 class NotificationDebugSensor(_PerioderSensorBase):

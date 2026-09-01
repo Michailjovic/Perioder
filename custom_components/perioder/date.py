@@ -88,6 +88,11 @@ class LastPeriodStartDate(DateEntity):
         if value > local_today():
             raise ValueError("Cannot log a period start in the future")
         await self._data.async_set_last_period_start(value)
+        # M8, A10: same pattern as time.py/select.py/switch.py/button.py -
+        # a new period start feeds drift signal D2 and the ASK_PERIOD/
+        # WAIT_RESTART conversation, both scheduler-relevant.
+        if self._data.async_request_reschedule is not None:
+            await self._data.async_request_reschedule()
 
 
 class LastPeriodEndDate(DateEntity):
@@ -128,6 +133,9 @@ class LastPeriodEndDate(DateEntity):
         if last_start is not None and value < last_start:
             raise ValueError("Period end cannot be before its logged start")
         await self._data.async_set_last_period_end(value)
+        # M8, A10 - see LastPeriodStartDate.async_set_value() above.
+        if self._data.async_request_reschedule is not None:
+            await self._data.async_request_reschedule()
 
 
 class PackStartDate(DateEntity):
@@ -166,3 +174,11 @@ class PackStartDate(DateEntity):
         if value > local_today():
             raise ValueError("Cannot start a pack in the future")
         await self._data.async_start_new_pack(value)
+        # M8, A10 (found while writing IMPLEMENTATION-BRIEF.md): this entity
+        # is THE most consequential change anyone can make -
+        # time.py/select.py/switch.py/button.py all already call this after
+        # writing; date.py never did, so setting pack_start_date only took
+        # effect at whatever wake was already pending (up to the 6h
+        # heartbeat) instead of immediately. See CHANGELOG.md.
+        if self._data.async_request_reschedule is not None:
+            await self._data.async_request_reschedule()

@@ -93,6 +93,7 @@ from homeassistant.util import slugify
 
 from . import cycle_math as cm
 from . import notifications
+from . import pack_state
 from . import pill_math as pm
 from .frontend import JSModuleRegistration
 from .const import (
@@ -130,7 +131,7 @@ from .const import (
     SHARED_CALENDAR_CATEGORIES,
     SYMPTOMS,
 )
-from .settings import get_settings
+from .settings import effective_cycle_length, get_settings
 from .storage import PerioderData
 from .time_util import local_now, local_today
 
@@ -305,7 +306,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 "Perioder: cycle notification check failed for '%s' - will retry in %s", entry.title, _HEARTBEAT
             )
             cycle_outcome = f"CHYBA při kontrole cyklu: {err} (detail v Nastavení > Systém > Logy)"
-        outcome = f"{contraception_outcome} | {cycle_outcome}"
+        try:
+            state_trace = _pack_state_debug_suffix(entry, data)
+        except Exception as err:  # noqa: BLE001 - a debug aid must never break the reschedule chain
+            _LOGGER.exception(
+                "Perioder: could not compute pack_state debug suffix for '%s'", entry.title
+            )
+            state_trace = f"stav balení: CHYBA ({err})"
+        outcome = f"{contraception_outcome} | {cycle_outcome} | {state_trace}"
         try:
             next_at, next_reason = _compute_next_check_at(entry, data)
         except Exception as err:  # noqa: BLE001 - same reasoning
@@ -447,7 +455,7 @@ def _compute_next_check_at(entry: ConfigEntry, data: PerioderData) -> tuple[date
     # contraception, see _async_check_cycle_notifications() -------------
     last_start = data.last_period_start
     if last_start is not None and not notif_state["paused"]:
-        cycle_length = settings[CONF_CYCLE_LENGTH]
+        cycle_length = effective_cycle_length(entry, data)
         next_start = cm.next_period_date(last_start, cycle_length, today)
         next_start_key = next_start.isoformat()
 
@@ -577,6 +585,44 @@ async def _async_update_debug_trace(
         _LOGGER.exception("Perioder: could not update debug persistent_notification for '%s'", entry.title)
 
 
+def _pack_state_debug_suffix(entry: ConfigEntry, data: PerioderData) -> str:
+    """M8, A8 - extend the debug trace to name the pack's phase, the open
+    conversation, every active blocker, and whether drift is suspected -
+    the incident's "dnes je pauza balení, není co připomínat" was true and
+    still useless, because it didn't say which pause, until when, or
+    whether anything corroborated it (perioder-pack-drift-incident.md).
+    Both this and sensor.*_attention call pack_state.evaluate(), never
+    their own bespoke math, so they can never disagree - see pack_state.py.
+    """
+    settings = get_settings(entry)
+    contraception = data.contraception
+    state = pack_state.evaluate(
+        active=contraception["active"],
+        pack_start_date=(
+            dt_date.fromisoformat(contraception["pack_start_date"])
+            if contraception["pack_start_date"]
+            else None
+        ),
+        today=local_today(),
+        pack_size=settings[CONF_PACK_SIZE],
+        pause_days=settings[CONF_PAUSE_DAYS],
+        pill_log=contraception["pill_log"],
+        pills_in_stock=data.pills_in_stock,
+        low_stock_threshold=settings[CONF_LOW_STOCK_THRESHOLD],
+        skip_pack_for=contraception.get("skip_pack_for"),
+        notifications_paused=data.notifications["paused"],
+        last_period_start=data.last_period_start,
+        last_period_end=data.last_period_end,
+        drift_dismissed_for=data.notifications.get("drift_dismissed_for"),
+    )
+    blocker_ids = ", ".join(b.id for b in state.blockers) or "-"
+    drift = "ano" if state.drift is not None else "ne"
+    return (
+        f"stav balení: {state.phase} (den {state.day}) | "
+        f"konverzace: {state.conversation} | blockery: {blocker_ids} | drift: {drift}"
+    )
+
+
 async def _async_check_contraception_notifications(
     hass: HomeAssistant, entry: ConfigEntry, data: PerioderData
 ) -> str:
@@ -659,6 +705,7 @@ async def _async_check_contraception_notifications(
             "💊 Dochází zásoba",
             f"Doma zbývá jen {data.pills_in_stock} tablet(y) antikoncepce - je čas dokoupit.",
             data=low_stock_data,
+            perioder_data=data,
         )
         await notifications.async_notify_supporters(
             hass,
@@ -726,6 +773,7 @@ async def _async_check_contraception_notifications(
             "💊 Čas na prášek",
             "Nezapomeň dnes vzít antikoncepci.",
             data=pill_action_data,
+            perioder_data=data,
         )
         await data.async_mark_reminder_sent(today)
         return prefix + "odeslána denní připomínka ownerovi"
@@ -752,7 +800,7 @@ async def _async_check_contraception_notifications(
         last_start = data.last_period_start
         if last_start is not None:
             cycle_day = cm.cycle_day(last_start, today)
-            if cm.fertility(cycle_day, settings[CONF_CYCLE_LENGTH]) == FERTILITY_FERTILE:
+            if cm.fertility(cycle_day, effective_cycle_length(entry, data)) == FERTILITY_FERTILE:
                 fertility_note = " Dnes je navíc plodné okno - zvaž zálohovou ochranu."
 
         await notifications.async_notify_owner(
@@ -761,6 +809,7 @@ async def _async_check_contraception_notifications(
             "⚠️ Antikoncepce nepotvrzena",
             f"Dnešní dávka nebyla potvrzena.{fertility_note}",
             data=pill_action_data,
+            perioder_data=data,
         )
         await notifications.async_notify_supporters(
             hass,
@@ -790,6 +839,7 @@ async def _async_check_contraception_notifications(
             "⚠️ Stále nepotvrzeno",
             "Připomínka: dnešní dávka antikoncepce pořád není potvrzená.",
             data=pill_action_data,
+            perioder_data=data,
         )
         await data.async_mark_escalation_sent(now)
         return prefix + f"odeslána eskalace č. {notif_state['escalation_count'] + 1}"
@@ -841,7 +891,7 @@ async def _async_check_cycle_notifications(
 
     settings = get_settings(entry)
     today = local_today()
-    cycle_length = settings[CONF_CYCLE_LENGTH]
+    cycle_length = effective_cycle_length(entry, data)
     next_start = cm.next_period_date(last_start, cycle_length, today)
     next_start_key = next_start.isoformat()
     fertility_key = last_start.isoformat()

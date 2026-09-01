@@ -191,6 +191,9 @@
       },
       "notification_debug": {
         "name": "Notification debug"
+      },
+      "attention": {
+        "name": "Attention"
       }
     },
     "binary_sensor": {

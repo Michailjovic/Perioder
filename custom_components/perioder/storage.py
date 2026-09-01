@@ -36,6 +36,7 @@ class ContraceptionState(TypedDict):
     active: bool
     pack_start_date: str | None
     pill_log: dict[str, PillLogEntry]  # date_str -> {"status", "logged_at"}
+    skip_pack_for: str | None  # M8 - cycle key (current_pack_start().isoformat()) being skipped
 
 
 class NotificationState(TypedDict):
@@ -62,12 +63,32 @@ class NotificationState(TypedDict):
     period_notified_for: str | None  # "blížící se perioda" heads-up already sent for this next_period_date
     pms_notified_for: str | None  # PMS-window-start notice already sent for this next_period_date
     fertility_notified_for: str | None  # fertile-window-start notice already sent for this last_period_start
+    # M8 (2026-08-31 pack-drift incident) - see IMPLEMENTATION-BRIEF.md /
+    # NOTIFICATION-LOGIC-PLAN.md. All dedup-keyed to a value that moves
+    # forward each cycle on its own (current_pack_start()/last_period_start),
+    # never to the raw pack_start_date - same pattern as restock_notified_for.
+    pack_start_notified_for: str | None
+    ask_period_notified_on: str | None  # ISO date, re-asked daily until answered
+    wait_restart_notified_on: str | None  # ISO date, re-asked daily until answered
+    stock_check_notified_for: str | None
+    drift_notified_for: str | None
+    drift_dismissed_for: str | None
+    long_pause_notified_for: str | None
+    watchdog_notified_on: str | None  # ISO date
+    notify_failures: int  # consecutive failed owner notify.mobile_app_* sends - invariant I5
 
 
 class PerioderStorageData(TypedDict):
     version: int
     last_period_start: str | None
     last_period_end: str | None  # real, logged end of the current/most recent period (v0.9.0)
+    # M8 - provenance of last_period_start. Only a "confirmed" value may
+    # feed drift signal D2 (pack_state.assess_drift()) - an "assumed" value
+    # (an unanswered ASK_PERIOD closing itself, see storage's
+    # async_set_last_period_start()) must never be allowed to validate the
+    # very model it was derived from. See perioder-pack-drift-incident.md.
+    last_period_start_source: str  # "confirmed" | "assumed"
+    last_confirmed_period_start: str | None  # never overwritten by an assumed value
     pms_override: bool | None
     contraception: ContraceptionState
     symptoms: dict[str, str]  # symptom -> iso timestamp of the most recent log
@@ -77,7 +98,7 @@ class PerioderStorageData(TypedDict):
 
 
 def _default_contraception() -> ContraceptionState:
-    return {"active": False, "pack_start_date": None, "pill_log": {}}
+    return {"active": False, "pack_start_date": None, "pill_log": {}, "skip_pack_for": None}
 
 
 def _default_notifications() -> NotificationState:
@@ -92,6 +113,15 @@ def _default_notifications() -> NotificationState:
         "period_notified_for": None,
         "pms_notified_for": None,
         "fertility_notified_for": None,
+        "pack_start_notified_for": None,
+        "ask_period_notified_on": None,
+        "wait_restart_notified_on": None,
+        "stock_check_notified_for": None,
+        "drift_notified_for": None,
+        "drift_dismissed_for": None,
+        "long_pause_notified_for": None,
+        "watchdog_notified_on": None,
+        "notify_failures": 0,
     }
 
 
@@ -100,6 +130,8 @@ def _default_data() -> PerioderStorageData:
         "version": STORAGE_VERSION,
         "last_period_start": None,
         "last_period_end": None,
+        "last_period_start_source": "confirmed",
+        "last_confirmed_period_start": None,
         "pms_override": None,
         "contraception": _default_contraception(),
         "symptoms": {},
@@ -201,7 +233,7 @@ class PerioderData:
             return date.fromisoformat(self.data["last_period_start"])
         return None
 
-    async def async_set_last_period_start(self, value: date) -> None:
+    async def async_set_last_period_start(self, value: date, source: str = "confirmed") -> None:
         """Log a new period start - and with it, a new cycle.
 
         Resets `pms_override` back to automatic (`None`): the override is
@@ -215,12 +247,35 @@ class PerioderData:
         just as much a per-cycle fact as the override, so a new period
         starting means last cycle's confirmed end no longer applies to
         anything going forward.
+
+        `source` (M8, default "confirmed") - existing callers (the service,
+        date.py) don't pass this and so keep writing confirmed values,
+        which also update `last_confirmed_period_start`. Only the M8
+        ASK_PERIOD flow's "closes as assumed" path passes
+        `source="assumed"` - that value feeds the calendar/cycle sensors
+        like any other, but must NEVER update `last_confirmed_period_start`
+        - a prediction must not be allowed to validate the model it came
+        from (drift signal D2, pack_state.assess_drift()). See
+        perioder-pack-drift-incident.md.
         """
         if self.data:
             self.data["last_period_start"] = value.isoformat()
+            self.data["last_period_start_source"] = source
+            if source == "confirmed":
+                self.data["last_confirmed_period_start"] = value.isoformat()
             self.data["last_period_end"] = None
             self.data["pms_override"] = None
             await self.async_save()
+
+    @property
+    def last_period_start_source(self) -> str:
+        return self.data.get("last_period_start_source", "confirmed") if self.data else "confirmed"
+
+    @property
+    def last_confirmed_period_start(self) -> date | None:
+        if self.data and self.data.get("last_confirmed_period_start"):
+            return date.fromisoformat(self.data["last_confirmed_period_start"])
+        return None
 
     @property
     def last_period_end(self) -> date | None:
@@ -416,6 +471,29 @@ class PerioderData:
         if self.data:
             self.data["notifications"]["fertility_notified_for"] = last_period_start_key
             await self.async_save()
+
+    async def async_mark_notify_result(self, success: bool) -> None:
+        """Track consecutive owner-notify send failures (invariant I5, A7).
+
+        Reset to 0 on a successful send; incremented on a failure (i.e. when
+        `notifications._legacy_notify_service()` couldn't resolve a service
+        for `owner_notify_device`). Read by notifications.py's failure
+        tracker to raise/dismiss an admin-facing `persistent_notification`
+        at >= 2 consecutive failures - this is the one invariant whose
+        violation makes every other part of the notification engine
+        invisible, since a send that silently no-ops still lets the debug
+        trace report success for everything *around* it.
+        """
+        if not self.data:
+            return
+        current = self.data["notifications"].get("notify_failures", 0)
+        if success:
+            if current != 0:
+                self.data["notifications"]["notify_failures"] = 0
+                await self.async_save()
+            return
+        self.data["notifications"]["notify_failures"] = current + 1
+        await self.async_save()
 
     async def async_snooze(self, until: datetime) -> None:
         """Postpone the reminder/escalation nag until `until` (v0.8.0) -
