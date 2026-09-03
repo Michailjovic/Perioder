@@ -168,7 +168,8 @@
         "state": {
           "fertile": "Plodné dny",
           "low": "Nízká plodnost",
-          "safer": "Bezpečnější dny"
+          "safer": "Bezpečnější dny",
+          "suppressed": "Potlačeno antikoncepcí"
         }
       },
       "next_period": {

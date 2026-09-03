@@ -390,10 +390,11 @@ log_symptom:
 export_symptom_log:
   name: Export symptom log
   description: >-
-    Write the full symptom history to a CSV file under Home Assistant's
-    www/ folder (so it's downloadable at /local/<filename>) - for a
-    gynecologist consultation, for example. A persistent notification with
-    the resulting path is created when it's done.
+    Return the full symptom history as response data - for a gynecologist
+    consultation, for example. The response has a "csv" field (flat text,
+    ready to paste into a file) and a "rows" field (structured, for
+    templates). Nothing is written to disk. Tick "Return response data" in
+    Developer Tools > Actions, or use response_variable in a script.
   fields:
     config_entry_id:
       name: Cycle owner
@@ -402,12 +403,6 @@ export_symptom_log:
       selector:
         config_entry:
           integration: perioder
-    filename:
-      name: Filename
-      description: Defaults to "perioder_<name>_symptoms.csv" if omitted.
-      example: "symptoms.csv"
-      selector:
-        text:
 
 set_pills_in_stock:
   name: Set pills in stock
@@ -487,11 +482,12 @@ set_pill_log_range:
 export_pill_log:
   name: Export pill log
   description: >-
-    Write the full contraception pill log to a CSV file under Home
-    Assistant's www/ folder (downloadable at /local/<filename>), with two
-    extra columns computed from the *current* pack_start_date - a wrong
-    pack model shows up as a column mismatch. A persistent notification
-    with the resulting path is created when it's done.
+    Return the full contraception pill log as response data, with two extra
+    columns computed from the *current* pack_start_date - a wrong pack model
+    shows up as a column mismatch. The response has "csv" (flat text) and
+    "rows" (structured) fields; nothing is written to disk. Tick "Return
+    response data" in Developer Tools > Actions, or use response_variable in
+    a script.
   fields:
     config_entry_id:
       name: Cycle owner
@@ -500,12 +496,6 @@ export_pill_log:
       selector:
         config_entry:
           integration: perioder
-    filename:
-      name: Filename
-      description: Defaults to "perioder_<name>_pill_log.csv" if omitted.
-      example: "pill_log.csv"
-      selector:
-        text:
 
 undo_pill_taken:
   name: Undo pill taken

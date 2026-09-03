@@ -245,3 +245,84 @@ def test_delay_minutes_late_early_and_on_time() -> None:
 
     on_time = datetime.combine(log_date, time(21, 0))
     assert pm.delay_minutes(on_time, log_date, reminder_time) == 0
+
+
+# ---------------------------------------------------------------------------
+# is_ovulation_suppressed (v0.11.0, M11 / EXTENSIONS-ANALYSIS.md C1)
+#
+# The bug being fixed: FertilitySensor called cm.fertility() unconditionally,
+# while effective_cycle_length() derives the cycle length from the pack rhythm
+# whenever contraception is active - so the sensor computed days 10-17 of the
+# *pack schedule* and labelled them "fertile" for someone whose ovulation is
+# suppressed. These tests pin the decision function that stops it.
+# ---------------------------------------------------------------------------
+
+def _log(*entries: tuple[str, str]) -> dict[str, dict[str, str | None]]:
+    """Build a pill_log from (iso date, status) pairs."""
+    return {day: {"status": status, "logged_at": None} for day, status in entries}
+
+
+def _suppressed(**overrides) -> bool:
+    kwargs = {
+        "active": True,
+        "pack_start_date": date(2026, 8, 29),
+        "today": date(2026, 9, 3),
+        "pack_size": PACK_SIZE,
+        "pause_days": PAUSE_DAYS,
+        "pill_log": {},
+    }
+    kwargs.update(overrides)
+    return pm.is_ovulation_suppressed(**kwargs)
+
+
+def test_suppressed_while_contraception_active_and_nothing_missed() -> None:
+    assert _suppressed() is True
+
+
+def test_not_suppressed_when_contraception_inactive() -> None:
+    """Contraception off means there is a real cycle to estimate again."""
+    assert _suppressed(active=False) is False
+
+
+def test_not_suppressed_when_no_pack_ever_started() -> None:
+    assert _suppressed(pack_start_date=None) is False
+
+
+def test_not_suppressed_after_a_missed_dose_in_the_window() -> None:
+    """A recorded miss is exactly when the estimate starts to matter again."""
+    assert _suppressed(pill_log=_log(("2026-09-01", "missed"))) is False
+
+
+def test_missed_dose_older_than_one_pack_cycle_no_longer_counts() -> None:
+    """The window is a rolling pack_size + pause_days ending today (28 here)."""
+    # 2026-08-07 is 27 days before 2026-09-03 - still inside the window.
+    assert _suppressed(pill_log=_log(("2026-08-07", "missed"))) is False
+    # 2026-08-06 is 28 days before - the first day that has rolled out of it.
+    assert _suppressed(pill_log=_log(("2026-08-06", "missed"))) is True
+
+
+def test_unconfirmed_days_are_not_missed_doses() -> None:
+    """Today's dose is unconfirmed every day until the evening.
+
+    Treating that as evidence of a skipped dose would make the sensor flip
+    daily; only an explicit `missed` status counts.
+    """
+    assert _suppressed(pill_log={}) is True
+    assert _suppressed(pill_log=_log(("2026-09-02", "taken"))) is True
+
+
+def test_still_suppressed_during_the_pause_week() -> None:
+    """A 21/7 pause is short by design; a withdrawal bleed is not ovulation.
+
+    Pack started 2026-08-01, so 2026-08-25 is day 25 - inside the pause.
+    """
+    assert _suppressed(pack_start_date=date(2026, 8, 1), today=date(2026, 8, 25)) is True
+
+
+def test_malformed_log_key_does_not_crash() -> None:
+    """Storage is JSON on disk and has been hand-edited during incidents."""
+    assert _suppressed(pill_log=_log(("not-a-date", "missed"))) is True
+
+
+def test_continuous_regimen_is_suppressed() -> None:
+    assert _suppressed(pack_size=28, pause_days=0) is True

@@ -168,7 +168,8 @@
         "state": {
           "fertile": "Fertile",
           "low": "Low",
-          "safer": "Safer"
+          "safer": "Safer",
+          "suppressed": "Suppressed (contraception)"
         }
       },
       "next_period": {

@@ -11,10 +11,34 @@ Home Assistant custom integration for menstrual cycle and contraception tracking
 Three roles, deliberately not tied to any particular relationship shape:
 
 - **Cycle owner**: the person whose cycle/contraception is being tracked. One config entry ("integration instance") per cycle owner - track as many people in one Home Assistant as you want, each fully independent. The cycle owner always sees everything about themselves on their own dashboard.
-- **Supporter**: anyone the administrator wants kept informed about a cycle owner - partner, roommate, family, whoever. A supporter only sees the notification categories (PMS window, upcoming period, contraception restock, missed dose, fertility window) and detail level (general vs. detailed) they've been subscribed to, and only for the cycle owner(s) they're subscribed under. The same person can be a supporter for several different cycle owners at once (e.g. polyamory), and each of those subscriptions is configured independently - there's no assumption of a single monogamous pair.
+- **Supporter**: anyone the administrator wants kept informed about a cycle owner - partner, roommate, family, whoever. A supporter is **notified** only about the categories (PMS window, upcoming period, contraception restock, missed dose, fertility window) and at the detail level (general vs. detailed) they've been subscribed to, and only for the cycle owner(s) they're subscribed under. The same person can be a supporter for several different cycle owners at once (e.g. polyamory), and each of those subscriptions is configured independently - there's no assumption of a single monogamous pair. **A subscription controls notifications, not dashboard access** - see "What a subscription does and does not do" below, and read it before treating this as a privacy boundary.
 - **Administrator**: whoever has admin rights on the Home Assistant instance - which is also whoever can reach Settings > Devices & Services in the first place, so this isn't an extra restriction, just how the platform already works. The administrator decides which supporters exist and what they're subscribed to, via Options Flow ("Configure" on the integration) or `perioder.update_settings`. There's no separate cycle-owner-side consent step in this project's model - see `ANALYZA-A-ROADMAP.md` section 2.5 for the reasoning.
 
 One practical consequence: the PMS-window binary sensor always exists (so an admin can verify it in Developer Tools, or wire it into an automation), but it's deliberately left off the example owner-facing dashboard card - PMS visibility is a supporter-notification thing, not something the cycle owner needs surfaced about themselves.
+
+### What a subscription does and does not do
+
+**Enforced by the integration.** Which supporter's device receives which
+notification, and how much detail it carries, is decided in code from the
+per-pair subscription (`notifications.py`). A supporter who is not subscribed
+to a category never receives a push about it. That part is real.
+
+**Not enforced by the integration.** Everything Perioder publishes is
+ordinary Home Assistant entities - `sensor.*`, `binary_sensor.*`,
+`calendar.*`. Home Assistant has **no per-entity access control for
+non-administrator users**: any logged-in user who can open a dashboard
+containing an entity, or who opens the search dialog, can read its state. The
+split between `dashboard_test.yaml` and `dashboard_test_admin.yaml` is a
+convention about what you put in front of whom, not a permission boundary,
+and a supporter with a Home Assistant login can see more than their
+subscription lists.
+
+If you need a stronger separation, the mechanisms are Home Assistant's own,
+not this integration's: give each person their own dashboard, mark views
+admin-only where appropriate, and remember that a shared login shares
+everything. **Do not set this up for someone on the understanding that their
+data is compartmentalised by Perioder - it is compartmentalised by who you
+give a login to.**
 
 ## Installation (HACS)
 
@@ -98,8 +122,14 @@ One practical consequence: the PMS-window binary sensor always exists (so an adm
    reachable by an HA administrator, by design. `perioder.update_settings`
    does the same thing for settings from an automation/voice/NFC.
 9. The symptom buttons log a timestamped entry each press;
-   `sensor.*_last_symptom` shows the most recent one. `perioder.export_symptom_log`
-   writes the full history to a CSV under Home Assistant's `www/` folder.
+   `sensor.*_last_symptom` shows the most recent one.
+   `perioder.export_symptom_log` returns the full history as **response
+   data** - a `csv` field (flat text you can paste into a file) and a `rows`
+   field (structured, for templates). Call it from Developer Tools > Actions
+   with "Return response data" ticked, or with `response_variable` in a
+   script. Nothing is written to disk: before v0.11.0 this wrote into
+   Home Assistant's `www/` folder, which is served publicly at `/local/`
+   with no authentication - see the changelog for that fix.
 10. The shared calendar shows only generic "Citlivé období" blocks - which
     block types it reflects at all is the `shared_calendar_categories`
     setting (defaults to just periods).
@@ -112,6 +142,25 @@ One practical consequence: the PMS-window binary sensor always exists (so an adm
     escalation notifications now carry two buttons: "Vzal(a) jsem" confirms
     today's dose without opening the app; "Odložit" postpones the nag by
     `escalation_repeat_minutes` without marking anything taken or missed.
+13. `sensor.*_fertility` reports `suppressed` while contraception is active
+    and no dose has been recorded missed in the last full pack cycle, instead
+    of a fertile/low/safer estimate. Combined hormonal contraception taken as
+    prescribed suppresses ovulation, so there is no fertile window to report -
+    and while contraception is on, the cycle length is derived from the pack
+    rhythm, which made the old estimate a number with no referent. The
+    estimate returns the moment a dose is missed or contraception is switched
+    off; the raw value stays visible in the `calendar_estimate` attribute
+    throughout. The fertile calendar blocks and the "fertile window starting"
+    supporter notification follow the same rule. **This is not a statement
+    about contraceptive efficacy** - it only decides whether a calendar
+    estimate is worth publishing.
+14. When something looks wrong, Settings > Devices & Services > Perioder >
+    the device > **Download diagnostics** gives one JSON file with the stored
+    inputs beside what the engine concludes from them - effective vs.
+    configured settings, the pill log, every notification dedup key, and the
+    live pack state with its blockers and drift assessment. Names are
+    redacted and the symptom log is summarised, but it is still health-
+    adjacent data: read it before attaching it to a public issue.
 
 Prefer Developer Tools > Actions, or calling this from an automation/voice
 command/NFC tag? `perioder.log_period_start`, `perioder.log_period_end`,

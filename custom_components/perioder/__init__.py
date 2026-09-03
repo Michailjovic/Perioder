@@ -54,7 +54,9 @@ CALENDAR-CARD-ADR.md for the full design history.
 from __future__ import annotations
 
 import csv
+import io
 import logging
+
 # `date` and `time` are aliased to `dt_date`/`dt_time` here - NOT cosmetic,
 # do not "clean up" back to bare `date`/`time`. This package also has
 # `date.py` and `time.py` submodules (the Platform.DATE / Platform.TIME
@@ -70,11 +72,12 @@ import logging
 # same fix, just never applied to `time` until now since it didn't exist
 # yet). Aliasing sidesteps it entirely since nothing here ever reads either
 # clobbered name.
-from datetime import date as dt_date, datetime, time as dt_time, timedelta
-from pathlib import Path
+from datetime import date as dt_date
+from datetime import datetime, timedelta
+from datetime import time as dt_time
+from typing import Any
 
 import voluptuous as vol
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import (
@@ -83,19 +86,19 @@ from homeassistant.core import (
     Event,
     HomeAssistant,
     ServiceCall,
+    ServiceResponse,
+    SupportsResponse,
     callback,
 )
-from homeassistant.helpers import config_validation as cv, selector
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import selector
 from homeassistant.helpers.event import async_track_point_in_time
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.typing import ConfigType
-from homeassistant.util import slugify
 
 from . import cycle_math as cm
-from . import notifications
-from . import pack_state
+from . import notifications, pack_state
 from . import pill_math as pm
-from .frontend import JSModuleRegistration
 from .const import (
     ACTION_APPLY_DRIFT_PREFIX,
     ACTION_CATCHUP_ALL_MISSED_PREFIX,
@@ -151,7 +154,13 @@ from .const import (
     SHARED_CALENDAR_CATEGORIES,
     SYMPTOMS,
 )
-from .settings import effective_cycle_length, effective_period_duration, get_settings
+from .frontend import JSModuleRegistration
+from .settings import (
+    effective_cycle_length,
+    effective_period_duration,
+    get_settings,
+    ovulation_suppressed,
+)
 from .storage import PerioderData
 from .time_util import local_now, local_today
 
@@ -243,6 +252,23 @@ _HEARTBEAT = timedelta(hours=6)
 # on the first config entry's setup, removed once the last one unloads, same
 # lifecycle as _ALL_SERVICES below.
 _ACTION_LISTENER_KEY = f"{DOMAIN}_action_listener"
+
+
+def _rows_to_csv(rows: list[dict[str, Any]], fieldnames: list[str]) -> str:
+    """Render export rows as CSV text (v0.11.0).
+
+    In-memory only, on purpose: the exports used to write into `www/`, which
+    Home Assistant serves publicly at `/local/` with no authentication - see
+    `handle_export_symptom_log()` for the full reasoning. Building the CSV as
+    a string and handing it back through the service response keeps the data
+    on the authenticated connection and leaves nothing on disk. No executor
+    job needed either, since nothing here touches the filesystem.
+    """
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=fieldnames, extrasaction="ignore")
+    writer.writeheader()
+    writer.writerows(rows)
+    return buffer.getvalue()
 
 
 def _get_entry_data(hass: HomeAssistant, config_entry_id: str) -> PerioderData:
@@ -591,7 +617,7 @@ async def _async_handle_notification_action(hass: HomeAssistant, event: Event) -
             await data.async_request_reschedule()
         return
 
-    if action.startswith(ACTION_CATCHUP_ALL_TAKEN_PREFIX) or action.startswith(ACTION_CATCHUP_ALL_MISSED_PREFIX):
+    if action.startswith((ACTION_CATCHUP_ALL_TAKEN_PREFIX, ACTION_CATCHUP_ALL_MISSED_PREFIX)):
         # M8 phase C (v0.9.40) - PARAMETERS-AND-UI.md 4.2b. Re-derive the
         # unconfirmed days fresh at tap time rather than trusting whatever
         # the notification text said when it was sent (same "never apply a
@@ -1632,6 +1658,12 @@ async def _async_check_contraception_notifications(
         # persist it and tell everyone who's subscribed.
         await data.async_log_pill_missed(today)
 
+        # v0.11.0 (M11): this one deliberately keeps the RAW estimate and does
+        # not pass `ovulation_suppressed=`. We are inside the branch that has
+        # just recorded a missed dose, which is precisely the case where the
+        # suppression claim stops holding - see
+        # `pill_math.is_ovulation_suppressed()`. Suppressing the warning here
+        # would silence it exactly when it matters.
         fertility_note = ""
         last_start = data.last_period_start
         if last_start is not None:
@@ -1781,8 +1813,21 @@ async def _async_check_cycle_notifications(
             sent.append("start PMS okna")
 
     # -- start plodného okna --------------------------------------------------
+    #
+    # v0.11.0 (M11): skipped entirely while ovulation is suppressed. Telling
+    # supporters "Začíná plodné okno" about someone taking hormonal
+    # contraception correctly is the same false statement `sensor.*_fertility`
+    # used to make - and with contraception active the window's dates come
+    # from `effective_cycle_length()`, i.e. the pack rhythm, so it is not even
+    # a bad estimate, it is an arbitrary one. Deliberately does NOT mark the
+    # dedup key: if contraception stops mid-cycle the notification should
+    # still be able to fire for the window it is actually in.
     fertile_start, fertile_end = cm.fertile_window_dates(last_start, cycle_length)
-    if notif_state.get("fertility_notified_for") != fertility_key and today >= fertile_start:
+    if (
+        notif_state.get("fertility_notified_for") != fertility_key
+        and today >= fertile_start
+        and not ovulation_suppressed(entry, data)
+    ):
         # M8 phase D (NOTIFICATION-LOGIC-PLAN.md 6.5) - while contraception
         # isn't actually protecting (off entirely, or this pack cycle is
         # being skipped) and the goal is explicitly "avoid", sensor.*_fertility
@@ -2053,38 +2098,47 @@ def _async_register_services(hass: HomeAssistant) -> None:
         schema=vol.Schema({**_ENTRY_TARGET_SCHEMA, vol.Required("symptom"): vol.In(SYMPTOMS)}),
     )
 
-    async def handle_export_symptom_log(call: ServiceCall) -> None:
-        entry = _get_entry(hass, call.data["config_entry_id"])
+    async def handle_export_symptom_log(call: ServiceCall) -> ServiceResponse:
+        """Return the full symptom history as a service response (v0.11.0).
+
+        Until v0.10.3 this wrote a CSV into Home Assistant's `www/` folder.
+        That folder is served at `/local/<filename>` **with no
+        authentication at all** - that is its documented purpose, it exists
+        for public assets like dashboard images - and the filename was
+        deterministic (`perioder_<slugified name>_symptoms.csv`). On any
+        instance reachable from outside (Nabu Casa, a reverse proxy, a
+        forwarded port) a complete symptom history was therefore
+        retrievable by anyone who could guess the cycle owner's name: no
+        token, no login. For a menstrual-health integration whose stated
+        design principle is "everything lives in the HA instance, no cloud"
+        (ANALYZA-A-ROADMAP.md sections 1 and 6) that was the worst-shaped
+        hole the project could have had.
+
+        The data now comes back over the authenticated WebSocket connection
+        as a service response instead, so **nothing is written to disk** and
+        there is no URL to leak, no file to rotate, and no new HTTP surface
+        to maintain. Call it from Developer Tools > Actions with "Return
+        response data" ticked, or from a script with `response_variable`.
+
+        Returns both shapes because they serve different needs: `rows` for
+        templates and automations, `csv` as flat text to paste into a file
+        for a gynaecologist consultation (the use case section 2.4 of the
+        roadmap names).
+        """
         data = _get_entry_data(hass, call.data["config_entry_id"])
         rows = data.symptom_log
-        filename = call.data.get("filename") or f"perioder_{slugify(entry.title)}_symptoms.csv"
-        if not filename.endswith(".csv"):
-            filename += ".csv"
-
-        def _write_csv() -> None:
-            www_dir = Path(hass.config.path("www"))
-            www_dir.mkdir(parents=True, exist_ok=True)
-            with (www_dir / filename).open("w", newline="", encoding="utf-8") as csv_file:
-                writer = csv.DictWriter(csv_file, fieldnames=["symptom", "logged_at"])
-                writer.writeheader()
-                writer.writerows(rows)
-
-        await hass.async_add_executor_job(_write_csv)
-        await hass.services.async_call(
-            "persistent_notification",
-            "create",
-            {
-                "title": "Perioder - export symptomů",
-                "message": f"Export hotový: `/local/{filename}` ({len(rows)} záznamů).",
-                "notification_id": f"perioder_export_{entry.entry_id}",
-            },
-        )
+        return {
+            "count": len(rows),
+            "rows": rows,
+            "csv": _rows_to_csv(rows, ["symptom", "logged_at"]),
+        }
 
     hass.services.async_register(
         DOMAIN,
         SERVICE_EXPORT_SYMPTOM_LOG,
         handle_export_symptom_log,
-        schema=vol.Schema({**_ENTRY_TARGET_SCHEMA, vol.Optional("filename"): cv.string}),
+        schema=vol.Schema(_ENTRY_TARGET_SCHEMA),
+        supports_response=SupportsResponse.ONLY,
     )
 
     async def handle_set_pills_in_stock(call: ServiceCall) -> None:
@@ -2141,11 +2195,15 @@ def _async_register_services(hass: HomeAssistant) -> None:
         ),
     )
 
-    async def handle_export_pill_log(call: ServiceCall) -> None:
+    async def handle_export_pill_log(call: ServiceCall) -> ServiceResponse:
         """M8 phase C (v0.9.40, PARAMETERS-AND-UI.md 5.2) - same shape as
         `export_symptom_log`, plus two columns computed at export time from
         the *current* `pack_start_date` - a wrong pack model shows up as a
         column mismatch instead of something to reason out by hand.
+
+        v0.11.0: returned as a service response rather than written into
+        `www/`. See `handle_export_symptom_log()` above for why that folder
+        was the wrong place for this data.
         """
         entry = _get_entry(hass, call.data["config_entry_id"])
         data = _get_entry_data(hass, call.data["config_entry_id"])
@@ -2170,37 +2228,22 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 row["modelled_day_in_pack"] = modelled_day
                 row["modelled_is_pill_day"] = pm.is_pill_day(modelled_day, pack_size)
             rows.append(row)
-        filename = call.data.get("filename") or f"perioder_{slugify(entry.title)}_pill_log.csv"
-        if not filename.endswith(".csv"):
-            filename += ".csv"
-
-        def _write_csv() -> None:
-            www_dir = Path(hass.config.path("www"))
-            www_dir.mkdir(parents=True, exist_ok=True)
-            with (www_dir / filename).open("w", newline="", encoding="utf-8") as csv_file:
-                writer = csv.DictWriter(
-                    csv_file,
-                    fieldnames=["date", "status", "logged_at", "modelled_day_in_pack", "modelled_is_pill_day"],
-                )
-                writer.writeheader()
-                writer.writerows(rows)
-
-        await hass.async_add_executor_job(_write_csv)
-        await hass.services.async_call(
-            "persistent_notification",
-            "create",
-            {
-                "title": "Perioder - export pill logu",
-                "message": f"Export hotový: `/local/{filename}` ({len(rows)} záznamů).",
-                "notification_id": f"perioder_export_pill_log_{entry.entry_id}",
-            },
-        )
+        return {
+            "count": len(rows),
+            "pack_start_date": pack_start.isoformat() if pack_start else None,
+            "rows": rows,
+            "csv": _rows_to_csv(
+                rows,
+                ["date", "status", "logged_at", "modelled_day_in_pack", "modelled_is_pill_day"],
+            ),
+        }
 
     hass.services.async_register(
         DOMAIN,
         SERVICE_EXPORT_PILL_LOG,
         handle_export_pill_log,
-        schema=vol.Schema({**_ENTRY_TARGET_SCHEMA, vol.Optional("filename"): cv.string}),
+        schema=vol.Schema(_ENTRY_TARGET_SCHEMA),
+        supports_response=SupportsResponse.ONLY,
     )
 
     async def handle_undo_pill_taken(call: ServiceCall) -> None:

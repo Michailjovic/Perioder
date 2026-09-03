@@ -1,0 +1,50 @@
+# Ruff configuration for Perioder.
+#
+# Why this file exists: v0.10.3 was a `NameError` that reached a tagged
+# release - `effective_period_duration()` was called in `__init__.py` but
+# never imported there. Neither `ast.parse()` nor the pytest suite catches
+# that, because neither resolves names across a real Home Assistant import.
+# The v0.10.3 changelog answered this with "added pyflakes as a mandatory
+# pre-release check going forward" - but a check that depends on someone
+# remembering to run it has exactly the same failure mode as the bug it is
+# meant to prevent. So it runs in CI instead, on every push (see
+# `.github/workflows/test.yaml`), and F821 (undefined name) is the rule that
+# closes that specific class for good.
+#
+# The rule selection is deliberately about correctness, not style: no line
+# length limit, no docstring or naming rules, nothing that would turn a
+# release into a reformatting diff. Everything enabled here was verified to
+# produce zero findings on the v0.10.3 tree once the ten mechanical issues
+# it did find were fixed, so any future finding is a real change.
+
+target-version = "py313"
+line-length = 120
+
+[lint]
+select = [
+    "E4",     # pycodestyle - imports
+    "E7",     # pycodestyle - statements
+    "E9",     # pycodestyle - runtime/syntax errors
+    "F",      # pyflakes - undefined names (F821, the v0.10.3 bug), unused imports
+    "B",      # flake8-bugbear - likely bugs (mutable defaults, loop-variable capture)
+    "ASYNC",  # flake8-async - blocking calls in async context, which matters in HA
+    "C4",     # flake8-comprehensions
+    "PIE",    # flake8-pie - misc lints
+    "RET",    # flake8-return - unreachable/redundant returns
+    "SIM",    # flake8-simplify
+    "UP",     # pyupgrade
+    "I",      # isort - keeps import blocks auditable, which is half of why v0.10.3 happened
+]
+
+ignore = [
+    # The integration's user-facing strings are Czech; `B905` and friends are
+    # fine, but nothing here should complain about non-ASCII text.
+    "E741",   # ambiguous variable name - not worth a rename in math code
+]
+
+[lint.per-file-ignores]
+# Tests build kwargs dicts and shadow fixtures freely; neither is a defect there.
+"tests/*" = ["B008"]
+
+[lint.isort]
+known-first-party = ["custom_components"]

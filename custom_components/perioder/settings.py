@@ -10,10 +10,12 @@ setup) is the fallback before that.
 """
 from __future__ import annotations
 
+from datetime import date as dt_date
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
 
+from . import pill_math as pm
 from .const import (
     CONF_BLEED_OFFSET_DAYS,
     CONF_CYCLE_LENGTH,
@@ -48,6 +50,7 @@ from .const import (
     DEFAULT_GOAL,
     DEFAULT_LOW_STOCK_THRESHOLD,
     DEFAULT_NOTIFICATION_INTENSITY,
+    DEFAULT_OWNER_DASHBOARD_PATH,
     DEFAULT_PACK_START_NOTIFY_TIME,
     DEFAULT_PERIOD_DURATION,
     DEFAULT_PERIOD_HEADS_UP_DAYS,
@@ -56,11 +59,10 @@ from .const import (
     DEFAULT_REMINDER_TIME,
     DEFAULT_RESTOCK_DAYS_BEFORE,
     DEFAULT_SHARED_CALENDAR_CATEGORIES,
-    DEFAULT_OWNER_DASHBOARD_PATH,
     DEFAULT_WATCHDOG_DAYS,
     REGIMEN_PACK_DEFAULTS,
 )
-
+from .time_util import local_today
 
 if TYPE_CHECKING:
     from .storage import PerioderData
@@ -107,7 +109,7 @@ def get_supporters(entry: ConfigEntry) -> list[dict[str, Any]]:
     return entry.options.get("supporters", entry.data.get("supporters", []))
 
 
-def effective_period_duration(entry: ConfigEntry, data: "PerioderData") -> int:
+def effective_period_duration(entry: ConfigEntry, data: PerioderData) -> int:
     """The period duration to actually use right now (M8, v0.10.0).
 
     Learns from volunteered start/end pairs (`storage.py`'s
@@ -128,7 +130,7 @@ def effective_period_duration(entry: ConfigEntry, data: "PerioderData") -> int:
     return round(sum(samples) / len(samples))
 
 
-def effective_cycle_length(entry: ConfigEntry, data: "PerioderData") -> int:
+def effective_cycle_length(entry: ConfigEntry, data: PerioderData) -> int:
     """The cycle length to actually use right now (M8, A4).
 
     While contraception is `active` and `pause_days > 0`, the withdrawal
@@ -150,3 +152,28 @@ def effective_cycle_length(entry: ConfigEntry, data: "PerioderData") -> int:
     if contraception.get("active") and settings[CONF_PAUSE_DAYS] > 0:
         return settings[CONF_PACK_SIZE] + settings[CONF_PAUSE_DAYS]
     return settings[CONF_CYCLE_LENGTH]
+
+
+def ovulation_suppressed(entry: ConfigEntry, data: PerioderData) -> bool:
+    """Whether the calendar fertility estimate applies at all (v0.11.0, M11).
+
+    Thin adapter over the pure `pill_math.is_ovulation_suppressed()`, which
+    holds the rule and the reasoning. It lives here, next to
+    `effective_cycle_length()`, because the two are the same kind of thing -
+    "what should we actually use right now", derived from settings plus
+    storage - and because `sensor.py`, `calendar.py` and `__init__.py` all
+    need the identical answer. Three separate copies of this adapter would be
+    three chances for the sensor, the calendar and the supporter notification
+    to disagree about whether a fertile window exists.
+    """
+    settings = get_settings(entry)
+    contraception = data.contraception
+    pack_start_raw = contraception.get("pack_start_date")
+    return pm.is_ovulation_suppressed(
+        active=bool(contraception.get("active")),
+        pack_start_date=dt_date.fromisoformat(pack_start_raw) if pack_start_raw else None,
+        today=local_today(),
+        pack_size=settings[CONF_PACK_SIZE],
+        pause_days=settings[CONF_PAUSE_DAYS],
+        pill_log=contraception.get("pill_log", {}),
+    )

@@ -63,7 +63,12 @@ from .const import (
     SHARED_CALENDAR_PERIOD,
     SHARED_CALENDAR_PMS,
 )
-from .settings import effective_cycle_length, effective_period_duration, get_settings
+from .settings import (
+    effective_cycle_length,
+    effective_period_duration,
+    get_settings,
+    ovulation_suppressed,
+)
 from .storage import PerioderData
 from .time_util import local_today
 
@@ -79,6 +84,7 @@ def _period_and_fertile_blocks(
     end_date: date,
     *,
     real_period_end: date | None = None,
+    emit_fertile: bool = True,
 ) -> list[tuple[str, CalendarEvent]]:
     """Predicted PMS + period + fertile-window blocks covering [start_date, end_date].
 
@@ -99,6 +105,15 @@ def _period_and_fertile_blocks(
     when set, that one block uses the real start-to-end span instead of the
     `period_duration` estimate; every other (past/future, still-predicted)
     period block is unaffected.
+
+    `emit_fertile=False` (v0.11.0, M11) drops the "Plodné dny" blocks
+    entirely. Callers pass it while `pill_math.is_ovulation_suppressed()`
+    holds: with contraception active, `effective_cycle_length()` derives the
+    cycle length from the pack rhythm, so those bars were days 10-17 of the
+    *pack schedule* painted across the calendar as a fertile window for
+    someone whose ovulation is suppressed. Suppression is a statement about
+    now, so this drops the blocks for every cycle shown - past bars would be
+    just as wrong, and they reappear in full the moment contraception stops.
     """
     blocks: list[tuple[str, CalendarEvent]] = []
     fertile_start_day, fertile_end_day = cm.fertile_window(cycle_length)
@@ -125,12 +140,13 @@ def _period_and_fertile_blocks(
         if period_end > start_date and cycle_start < end_date:
             blocks.append(("period", CalendarEvent(start=cycle_start, end=period_end, summary=period_summary)))
 
-        fertile_start = cycle_start + timedelta(days=fertile_start_day - 1)
-        fertile_end = cycle_start + timedelta(days=fertile_end_day)
-        if fertile_end > start_date and fertile_start < end_date:
-            blocks.append(
-                ("fertile", CalendarEvent(start=fertile_start, end=fertile_end, summary="Plodné dny"))
-            )
+        if emit_fertile:
+            fertile_start = cycle_start + timedelta(days=fertile_start_day - 1)
+            fertile_end = cycle_start + timedelta(days=fertile_end_day)
+            if fertile_end > start_date and fertile_start < end_date:
+                blocks.append(
+                    ("fertile", CalendarEvent(start=fertile_start, end=fertile_end, summary="Plodné dny"))
+                )
 
         cycle_start += timedelta(days=cycle_length)
 
@@ -283,6 +299,7 @@ class PerioderCalendar(CalendarEntity):
                     start_date,
                     end_date,
                     real_period_end=self._data.last_period_end,
+                    emit_fertile=not ovulation_suppressed(self._entry, self._data),
                 )
             )
 
@@ -362,6 +379,7 @@ class PerioderSharedCalendar(CalendarEntity):
                     start_date,
                     end_date,
                     real_period_end=self._data.last_period_end,
+                    emit_fertile=not ovulation_suppressed(self._entry, self._data),
                 )
             )
 
@@ -510,6 +528,7 @@ class PerioderCategoryCalendar(CalendarEntity):
                 start_date,
                 end_date,
                 real_period_end=self._data.last_period_end,
+                emit_fertile=not ovulation_suppressed(self._entry, self._data),
             )
             if kind == self._kind
         ]

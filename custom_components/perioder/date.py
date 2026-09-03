@@ -43,7 +43,7 @@ v0.9.40):
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 from homeassistant.components.date import DateEntity
 from homeassistant.config_entries import ConfigEntry
@@ -51,8 +51,6 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import slugify
-
-from datetime import timedelta
 
 from .const import CONF_PACK_SIZE, CONF_PAUSE_DAYS, DOMAIN
 from .pill_math import pack_cycle_length

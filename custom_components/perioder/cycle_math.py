@@ -15,6 +15,7 @@ from .const import (
     FERTILITY_FERTILE,
     FERTILITY_LOW,
     FERTILITY_SAFER,
+    FERTILITY_SUPPRESSED,
     PHASE_FOLLICULAR,
     PHASE_LUTEAL,
     PHASE_MENSTRUATION,
@@ -50,8 +51,18 @@ def ovulation_day_estimate(cycle_length: int) -> int:
     return cycle_length - 14
 
 
-def fertility(day: int, cycle_length: int) -> str:
-    """Return 'fertile' / 'low' / 'safer' for the given cycle day."""
+def fertility(day: int, cycle_length: int, *, ovulation_suppressed: bool = False) -> str:
+    """Return 'fertile' / 'low' / 'safer' / 'suppressed' for the given cycle day.
+
+    `ovulation_suppressed` (v0.11.0) short-circuits the whole calendar
+    estimate - see `pill_math.is_ovulation_suppressed()`, which decides it,
+    and `const.FERTILITY_SUPPRESSED` for why publishing an estimate while
+    contraception is active was actively wrong rather than merely imprecise.
+    Defaults to False so every existing call site keeps its old meaning; the
+    two that must NOT pass it are documented at their call sites.
+    """
+    if ovulation_suppressed:
+        return FERTILITY_SUPPRESSED
     start, end = fertile_window(cycle_length)
     low_start, low_end = start - 2, end + 2
     if low_start <= day <= low_end:

@@ -159,9 +159,22 @@ PHASE_OVULATION = "ovulation"
 PHASE_LUTEAL = "luteal"
 
 # Fertility levels.
+#
+# `suppressed` (v0.11.0) is not a point on the fertile/low/safer scale - it
+# means the question does not apply right now, because hormonal contraception
+# is being taken and no dose in the last full pack cycle was recorded as
+# missed. Before this existed, `sensor.*_fertility` reported a calendar
+# estimate unconditionally, and `settings.effective_cycle_length()`
+# deliberately derives the cycle length from the *pack rhythm* while
+# contraception is active - so the sensor was computing days 10-17 of the
+# pack schedule and labelling them "fertile" for someone whose ovulation is
+# suppressed. That is not a conservative error, it is a false statement about
+# the quantity the sensor is named after, and it is one a user could act on.
 FERTILITY_FERTILE = "fertile"
 FERTILITY_LOW = "low"
 FERTILITY_SAFER = "safer"
+FERTILITY_SUPPRESSED = "suppressed"
+FERTILITY_LEVELS = [FERTILITY_FERTILE, FERTILITY_LOW, FERTILITY_SAFER, FERTILITY_SUPPRESSED]
 
 # Contraception day status.
 CONTRACEPTION_TAKEN = "taken"

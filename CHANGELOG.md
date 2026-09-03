@@ -5,6 +5,130 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/); see `ANALYZA-A-ROADMAP.md`
 section 8 for what the pre-1.0.0 range means for this project specifically.
 
+## [0.11.0] - 2026-09-03
+
+First milestone from `EXTENSIONS-ANALYSIS.md` (M11 - "integrity and privacy
+fixes"). Two of these are defects rather than enhancements: the CSV export was
+publishing health data to an unauthenticated URL, and the fertility sensor was
+making a false statement about the quantity it is named after. Neither was
+introduced by M8; both predate it by many versions.
+
+### Security
+
+- **The symptom and pill-log exports no longer write to `www/`, which Home
+  Assistant serves publicly with no authentication.** `perioder.export_symptom_log`
+  and `perioder.export_pill_log` wrote a CSV into `config/www/`, which HA serves
+  at `/local/<filename>` to anyone who asks - no token, no login. That is the
+  documented purpose of that folder; it exists for public assets like dashboard
+  images. The filename was deterministic (`perioder_<slugified name>_symptoms.csv`),
+  so on any instance reachable from outside - Nabu Casa, a reverse proxy, a
+  forwarded port - a complete symptom history or contraception log could be
+  fetched by anyone who guessed the cycle owner's name, and the persistent
+  notification printed the path as though it were private. This directly
+  contradicted the project's own stated principles (`ANALYZA-A-ROADMAP.md`
+  sections 1 and 6).
+
+  Both services now return the data as a **service response** instead
+  (`SupportsResponse.ONLY`), so it travels over the authenticated WebSocket
+  connection and **nothing is written to disk**: no URL to leak, no stale files
+  accumulating in `www/`, no new HTTP surface. The response has a `csv` field
+  (flat text, ready to paste into a file for a gynaecologist) and a `rows` field
+  (structured, for templates), plus `count`.
+
+  **Breaking:** call these with "Return response data" ticked in Developer
+  Tools > Actions, or with `response_variable` in a script - calling them
+  without capturing the response now fails loudly rather than silently doing
+  nothing. The `filename` parameter is gone; it no longer means anything.
+  **Existing CSVs already written into `config/www/` are not deleted by this
+  upgrade - delete them by hand if the instance is reachable from outside.**
+
+### Fixed
+
+- **`sensor.*_fertility` no longer reports a fertile window while
+  contraception is suppressing ovulation.** The sensor called
+  `cycle_math.fertility()` unconditionally - and because
+  `settings.effective_cycle_length()` deliberately derives the cycle length
+  from the *pack rhythm* whenever contraception is active (28 for 21/7), the
+  "fertile window" it published was days 10-17 of the **pack schedule**: a
+  number with no referent at all, presented as fertility, for someone whose
+  ovulation is suppressed. On a 21/7 regimen that was **eight days of every
+  cycle** labelled `fertile`. Not a conservative error - a false statement
+  about the thing the sensor is named after, and one a user could act on.
+
+  New state `suppressed`, decided by the pure, unit-tested
+  `pill_math.is_ovulation_suppressed()`: contraception active, a pack started,
+  and no dose recorded `missed` in the last full pack cycle (a rolling
+  `pack_size + pause_days` window). Only an explicit `missed` counts - a
+  merely unconfirmed day is not evidence of a skipped dose, or the sensor
+  would flip every afternoon. The pause week stays `suppressed`, since a
+  withdrawal bleed is not ovulation. The moment a dose is missed, or
+  contraception is switched off, the calendar estimate returns.
+
+  The same rule now also governs the **fertile calendar blocks** (all three
+  calendar entities) and the **"Začíná plodné okno" supporter notification**,
+  so the sensor, the calendar and the push can never disagree. Two things
+  deliberately keep the raw estimate: the `extra_state_attributes`
+  `calendar_estimate` field, so the old value stays inspectable; and the
+  missed-dose warning ("Dnes je navíc plodné okno - zvaž zálohovou ochranu"),
+  which fires precisely when the suppression claim stops holding.
+
+  This is not a contraceptive-efficacy judgement and must not be read as one -
+  it decides whether a calendar estimate is worth publishing, nothing more.
+
+### Added
+
+- **Diagnostics platform.** Settings > Devices & Services > Perioder > the
+  device > "Download diagnostics" now produces one JSON file with the stored
+  inputs next to what the engine currently concludes from them: effective vs.
+  configured cycle length and period duration, the full contraception block and
+  pill log, every notification dedup key, and live `pack_state.evaluate()`
+  output including blockers and the drift assessment. This integration has
+  needed forensic reconstruction twice (2026-08-08 and 2026-08-31) and both
+  times it meant piecing state together by hand in Developer Tools; the August
+  incident especially, where the code was right and the stored input was wrong.
+
+  Names and notification targets are redacted, and the symptom log is
+  **summarised rather than dumped** (counts per symptom plus a date range) -
+  individual symptom entries are the most sensitive thing stored here and the
+  least useful for debugging. The payload leads with a `_privacy` note saying
+  so, since diagnostics files get pasted into public issues.
+
+- **Ruff runs in CI** (`.github/workflows/test.yaml`, configured in
+  `ruff.toml`). v0.10.3 was a `NameError` that reached a tagged release, and
+  its changelog answered that with "added pyflakes as a mandatory pre-release
+  check going forward" - but a check that depends on remembering to run it has
+  exactly the same failure mode as the bug. F821 now fails the build. The rule
+  selection is about correctness, not style: no line-length or formatting
+  rules, nothing that turns a release into a reformatting diff. It earned its
+  place immediately by catching an undefined name in this very release's own
+  new code.
+
+- `EXTENSIONS-ANALYSIS.md` - forward analysis of where the project goes after
+  M10, grouped into M11-M13. This release is M11.
+
+### Changed
+
+- **Corrected the supporter permission claims in `README.md` and
+  `ANALYZA-A-ROADMAP.md`.** Both said supporters "see only what they've been
+  granted permission to see - never more", which reads as access control. Only
+  half of it is true: the per-pair *notification* subscription is genuinely
+  enforced in `notifications.py`, but Perioder's entities are ordinary Home
+  Assistant entities and HA has no per-entity permission model for non-admin
+  users, so any logged-in user who can reach a dashboard or the entity search
+  can read them. The `dashboard_*.yaml` split is a convention, not a boundary.
+  No code change - the documentation was the thing that was wrong, and for a
+  health tool that is the more important fix.
+
+- Three mechanical lint fixes surfaced by the new ruff config: a redundant
+  if/else in `pack_state.assess_drift()` (a no-op wrapper around a single
+  assignment), two `startswith` calls merged into one tuple call in the action
+  dispatcher, and a `dict()` call in the tests. Import blocks sorted.
+
+- 76 unit tests, up from 65: 9 for `is_ovulation_suppressed()` (including the
+  rolling-window boundary and "unconfirmed is not missed") and 2 pinning that
+  the new `ovulation_suppressed=` keyword leaves every existing
+  `cycle_math.fertility()` call site unchanged.
+
 ## [0.10.3] - 2026-09-01
 
 ### Fixed

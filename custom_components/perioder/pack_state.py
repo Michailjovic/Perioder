@@ -467,11 +467,10 @@ def assess_drift(
     # Callers that have no provenance information may pass
     # `last_confirmed_period_start` only; `last_period_start` stays in the
     # signature because D1/D3 and the caller's own bookkeeping still use it.
-    confirmed_period_start = last_confirmed_period_start
-    if confirmed_period_start is not None:
-        last_period_start = confirmed_period_start
-    else:
-        last_period_start = None
+    # Deliberately shadows the parameter: everything below this line must see
+    # the confirmed observation or nothing at all, never the assumed value the
+    # caller may have passed in `last_period_start`.
+    last_period_start = last_confirmed_period_start
     if last_period_start is not None:
         # Which cycle does the MODEL say last_period_start falls into -
         # never last_period_start's own value as the origin, that would be

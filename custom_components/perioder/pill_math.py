@@ -117,6 +117,69 @@ def pill_status(
     return CONTRACEPTION_PENDING
 
 
+def is_ovulation_suppressed(
+    *,
+    active: bool,
+    pack_start_date: date | None,
+    today: date,
+    pack_size: int,
+    pause_days: int,
+    pill_log: dict[str, dict[str, str | None]],
+) -> bool:
+    """True when the calendar fertility estimate should not be reported at all.
+
+    **This is not a contraceptive-efficacy judgement and must never be read
+    as one.** It answers a narrower question: should `sensor.*_fertility`
+    publish a calendar-derived fertile window right now, or say that the
+    question does not apply? Combined hormonal contraception taken as
+    prescribed suppresses ovulation, so there is no fertile window to report
+    - and worse, `settings.effective_cycle_length()` derives the cycle length
+    from the pack rhythm while contraception is active, so the estimate is
+    computed from the pack schedule and means nothing at all. See
+    `const.FERTILITY_SUPPRESSED`.
+
+    The rule, deliberately simple:
+
+    - Contraception off, or no pack ever started -> not suppressed. There is
+      a real cycle to estimate.
+    - A dose explicitly recorded `missed` within the last full pack cycle
+      (`pack_size + pause_days` days, a rolling window ending today) ->
+      not suppressed, so the estimate reappears exactly when it starts to
+      matter. The missed-dose notification already warns about backup
+      protection separately (see `__init__.py`), and that warning
+      deliberately keeps using the raw estimate for the same reason.
+    - Otherwise -> suppressed, including through the pause/placebo week: a
+      21/7 pause is short by design and the withdrawal bleed is not
+      ovulation, so flipping the sensor at the pause boundary would be
+      noise, not information.
+
+    Only an explicit `missed` status counts. A day that is simply
+    unconfirmed is *not* evidence of a skipped dose - today's dose is
+    unconfirmed every day until the evening - and treating it as such would
+    make the sensor flip daily. The integration already has the catch-up
+    prompt and the watchdog for genuinely unconfirmed runs.
+
+    A rolling window rather than "the current pack" on purpose: keying on the
+    pack would make a dose missed on day 20 stop counting the moment the next
+    pack starts, which is a cliff with nothing behind it.
+    """
+    if not active or pack_start_date is None:
+        return False
+
+    window_days = pack_cycle_length(pack_size, pause_days)
+    earliest = today - timedelta(days=window_days - 1)
+    for log_date_str, log_entry in pill_log.items():
+        if log_entry.get("status") != "missed":
+            continue
+        try:
+            log_date = date.fromisoformat(log_date_str)
+        except ValueError:
+            continue
+        if earliest <= log_date <= today:
+            return False
+    return True
+
+
 def delay_minutes(logged_at: datetime, log_date: date, reminder_time: time) -> int:
     """Minutes between the daily `reminder_time` and the actual confirmation.
 

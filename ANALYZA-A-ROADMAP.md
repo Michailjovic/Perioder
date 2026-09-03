@@ -61,7 +61,7 @@ A custom Home Assistant component for managing the menstrual cycle and contracep
   - the notification target (`mobile_app_*` device),
   - the categories that supporter subscribes to (PMS window, upcoming period, pack running low, missed dose, fertility),
   - the level of detail (general vs. with symptom detail).
-- The cycle owner always sees everything about themselves on their dashboard; supporters only see what the administrator has configured for them, and only for the cycle owner they're subscribed to.
+- The cycle owner always sees everything about themselves on their dashboard; supporters are *notified* only about what the administrator has configured for them, and only for the cycle owner they're subscribed to. **Corrected in v0.11.0 (M11):** this was previously worded as though it were access control. It is not — subscriptions govern notifications, which the code does enforce; dashboard visibility is a convention, because Home Assistant has no per-entity ACL for non-admin users. See the README section "What a subscription does and does not do".
 - A pattern using `tag` (to prevent buildup) and grouping by type (`contraception`, `cycle`, `pms`), further distinguished by cycle owner so that notifications about multiple tracked people don't get mixed up together.
 
 ### 2.6 Convenience Automations (blueprints on top of the integration)
@@ -136,7 +136,7 @@ A custom Home Assistant component for managing the menstrual cycle and contracep
 ## 6. Security and Privacy
 
 - No data leaves the HA instance.
-- Supporters see only what they've been granted permission to see (per-category, per-detail level) — never more, until the administrator allows it (see 2.5).
+- Supporters are *notified* only about the categories and detail level they've been granted (see 2.5) — that much is enforced in `notifications.py`. **What this does not mean (corrected in v0.11.0, M11):** it is not access control over the data. Perioder's entities are ordinary Home Assistant entities, and HA has no per-entity permission model for non-admin users, so anyone with a login who can reach a dashboard or the entity search can read them. Treat "who has a Home Assistant account here" as the real privacy boundary, and see the README for the full wording.
 - A clear disclaimer in the README that this is home automation, not a medical device.
 
 ---
@@ -181,7 +181,7 @@ A custom Home Assistant component for managing the menstrual cycle and contracep
 - [ ] Verification against a real running Home Assistant instance and a real mobile_app device — so far verified only by logic (a standalone simulation of the decision tree), not by a live notification delivery
 
 ### M5 — Symptoms, Shared Calendar, Dashboard ✅ (v0.5.0)
-- [x] `log_symptom` (service + per-symptom buttons) + `sensor.last_symptom`; export via `perioder.export_symptom_log` (CSV into `www/`)
+- [x] `log_symptom` (service + per-symptom buttons) + `sensor.last_symptom`; export via `perioder.export_symptom_log` (CSV as a service response since v0.11.0; wrote into `www/` before that, see M11)
 - [x] `calendar.*_shared_calendar` with generic blocks, categories chosen via `shared_calendar_categories`
 - [x] Dashboard cards (cycle, contraception, PMS, supporters via `sensor.supporters`, quick actions including symptoms)
 - [ ] History/trend graphs (history/statistics graph card) — `sensor.last_symptom` and `sensor.contraception_status` already have the necessary data, but no concrete graph card is part of `dashboard_test.yaml` yet
@@ -264,6 +264,56 @@ in this document once verified live.
   Alina's actual usage, and the live-instance manual fix
   (`RUNBOOK-alina-2026-09-01.md`) setting the real `pack_start_date` -
   independent of the code itself.
+
+### M11 — Integrity and Privacy Fixes ✅ (v0.11.0)
+
+First milestone out of `EXTENSIONS-ANALYSIS.md` (2026-09-02), which audits the
+v0.10.3 tree and groups what it finds into M11–M13. Small, independent items,
+shipped together; two of them are defects rather than enhancements.
+
+- [x] **The CSV exports no longer write to `www/`.** `export_symptom_log` /
+  `export_pill_log` wrote into a folder Home Assistant serves publicly at
+  `/local/` with no authentication, under a deterministic filename — so on any
+  externally reachable instance a full symptom or contraception history was
+  fetchable by guessing the cycle owner's name. Flatly contradicted sections 1
+  and 6 of this document. Both now return the data as a service response
+  (`SupportsResponse.ONLY`); nothing is written to disk. **Breaking:** the
+  caller must capture the response, and `filename` is gone.
+- [x] **`sensor.*_fertility` gained a `suppressed` state.** It used to publish
+  a calendar estimate unconditionally — and since `effective_cycle_length()`
+  derives the cycle length from the pack rhythm while contraception is active,
+  that estimate was days 10–17 of the *pack schedule* labelled as a fertile
+  window: eight days of every 21/7 cycle, for someone whose ovulation is
+  suppressed. Decided by the pure `pill_math.is_ovulation_suppressed()`, and
+  applied consistently to the sensor, all three calendars and the fertility
+  supporter notification. The missed-dose warning deliberately keeps the raw
+  estimate — that is exactly when the suppression claim stops holding.
+- [x] **Diagnostics platform** (`diagnostics.py`) — one download giving the
+  stored inputs beside what the engine concludes from them (effective vs.
+  configured settings, the pill log, every dedup key, live `pack_state`
+  output with blockers and drift). Names redacted, symptom log summarised
+  rather than dumped. Answers the "reconstruct it by hand in Developer Tools"
+  problem that both the 2026-08-08 and 2026-08-31 incidents ran into.
+- [x] **Ruff in CI** (`ruff.toml` + `.github/workflows/test.yaml`) — F821
+  now fails the build, replacing v0.10.3's manual "pyflakes as a pre-release
+  check", which had the same failure mode as the bug it was meant to prevent.
+- [x] **Corrected the supporter permission claims** in `README.md` and in
+  sections 2.5 / 6 of this document — notification subscriptions are enforced,
+  dashboard visibility is a convention, and Home Assistant has no per-entity
+  ACL for non-admin users to build anything stronger on.
+- [ ] **Not done, and unchanged by this milestone:** live verification. Every
+  milestone from M4 onward still carries an unverified box, and
+  `RUNBOOK-alina-2026-09-01.md` is still unapplied. See
+  `EXTENSIONS-ANALYSIS.md` section 7.
+
+### M12 / M13 — see `EXTENSIONS-ANALYSIS.md`
+
+M12 is the verification infrastructure (`pytest-homeassistant-custom-component`,
+headlined by a notification-timeline test, then the storage migration path, the
+repairs platform, and splitting `__init__.py` — that split explicitly last, once
+the test net exists). M13 closes the cycle loop: `period_history` and a learned
+cycle length, then reading `symptom_log` back for an empirical PMS-window
+*suggestion*. Neither is started.
 
 ### v2.0.0 — Future Extensions (outside the current scope)
 - [ ] Custom Lovelace card (JS) — a purpose-built gauge/visualization instead of standard cards

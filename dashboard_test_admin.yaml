@@ -181,11 +181,12 @@ cards:
           Pořadí kroků (PARAMETERS-AND-UI.md sekce 5.4):
 
 
-          1. **`perioder.export_pill_log`** → CSV do `www/`, stáhneš na
-          `/local/<soubor>.csv`. Má navíc sloupce `modelled_day_in_pack` a
-          `modelled_is_pill_day` počítané z *aktuálního* `pack_start_date` -
-          špatný model se pozná jako nesoulad sloupců, nemusíš to odvozovat
-          z hlavy. **Tímhle vždycky začni.**
+          1. **`perioder.export_pill_log`** → zaškrtni **„Vrátit data
+          odpovědi"**, CSV se vypíše rovnou pod akcí (nikam se neukládá).
+          Má navíc sloupce `modelled_day_in_pack` a `modelled_is_pill_day`
+          počítané z *aktuálního* `pack_start_date` - špatný model se pozná
+          jako nesoulad sloupců, nemusíš to odvozovat z hlavy. **Tímhle
+          vždycky začni.**
 
           2. Oprav `pack_start_date`, pokud nesedí.
 

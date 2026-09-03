@@ -130,3 +130,19 @@ def test_pms_override_forces_on_and_off() -> None:
     assert cm.is_pms_active(date(2026, 7, 26), next_start, 4, override=False) is False
     # override=None falls back to automatic:
     assert cm.is_pms_active(date(2026, 7, 26), next_start, 4, override=None) is True
+
+
+def test_fertility_suppressed_short_circuits_the_estimate() -> None:
+    """v0.11.0: `suppressed` is not a point on the fertile/low/safer scale.
+
+    It means the question does not apply, so it must win regardless of which
+    cycle day would otherwise have been reported.
+    """
+    for day in range(1, 29):
+        assert cm.fertility(day, 28, ovulation_suppressed=True) == "suppressed"
+
+
+def test_fertility_default_is_unchanged_by_the_new_keyword() -> None:
+    """Every pre-v0.11.0 call site must keep its exact old meaning."""
+    for day in range(1, 29):
+        assert cm.fertility(day, 28) == cm.fertility(day, 28, ovulation_suppressed=False)

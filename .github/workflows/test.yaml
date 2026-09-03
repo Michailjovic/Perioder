@@ -5,7 +5,29 @@ on:
   pull_request:
 
 jobs:
+  lint:
+    name: Ruff
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # Catches the v0.10.3 class of bug (a name used but never imported,
+      # F821) before it can reach a release. See ruff.toml for why this is a
+      # CI job and not a pre-release checklist item.
+      - name: Install ruff
+        run: pip install ruff
+
+      - name: Run ruff
+        run: ruff check --output-format=github .
+
   pytest:
+    name: Unit tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

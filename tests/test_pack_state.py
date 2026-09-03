@@ -16,20 +16,20 @@ PAUSE_DAYS = 7
 
 
 def _base_kwargs(**overrides):
-    kwargs = dict(
-        active=True,
-        pack_start_date=date(2026, 7, 1),
-        today=date(2026, 7, 5),
-        pack_size=PACK_SIZE,
-        pause_days=PAUSE_DAYS,
-        pill_log={},
-        pills_in_stock=20,
-        low_stock_threshold=5,
-        skip_pack_for=None,
-        notifications_paused=False,
-        last_period_start=None,
-        last_confirmed_period_start=None,
-    )
+    kwargs = {
+        "active": True,
+        "pack_start_date": date(2026, 7, 1),
+        "today": date(2026, 7, 5),
+        "pack_size": PACK_SIZE,
+        "pause_days": PAUSE_DAYS,
+        "pill_log": {},
+        "pills_in_stock": 20,
+        "low_stock_threshold": 5,
+        "skip_pack_for": None,
+        "notifications_paused": False,
+        "last_period_start": None,
+        "last_confirmed_period_start": None,
+    }
     kwargs.update(overrides)
     return kwargs
 

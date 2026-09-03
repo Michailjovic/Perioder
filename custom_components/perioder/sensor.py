@@ -10,6 +10,7 @@ via settings.get_settings(), not from the runtime Store - see storage.py.
 from __future__ import annotations
 
 from datetime import date, datetime, time
+from typing import Any
 
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
@@ -19,13 +20,24 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import slugify
 
-from typing import Any
-
 from . import cycle_math as cm
 from . import pack_state as ps
 from . import pill_math as pm
-from .const import CONF_BLEED_OFFSET_DAYS, CONF_DRIFT_DETECTION_ENABLED, CONF_WATCHDOG_DAYS, DOMAIN, SYMPTOMS
-from .settings import effective_cycle_length, effective_period_duration, get_settings, get_supporters
+from .const import (
+    CONF_BLEED_OFFSET_DAYS,
+    CONF_DRIFT_DETECTION_ENABLED,
+    CONF_WATCHDOG_DAYS,
+    DOMAIN,
+    FERTILITY_LEVELS,
+    SYMPTOMS,
+)
+from .settings import (
+    effective_cycle_length,
+    effective_period_duration,
+    get_settings,
+    get_supporters,
+    ovulation_suppressed,
+)
 from .storage import PerioderData
 from .time_util import local_now, local_today
 
@@ -186,10 +198,20 @@ class PhaseSensor(_PerioderSensorBase):
 
 
 class FertilitySensor(_PerioderSensorBase):
-    """Current fertility level: fertile / low / safer."""
+    """Current fertility level: fertile / low / safer / suppressed.
+
+    `suppressed` (v0.11.0, M11) is reported while hormonal contraception is
+    active with no dose recorded missed in the last full pack cycle. Before
+    that, this sensor published a calendar estimate unconditionally - and
+    because `effective_cycle_length()` derives the cycle length from the pack
+    rhythm whenever contraception is active, the "fertile window" it reported
+    was days 10-17 of the *pack schedule*, a number with no referent at all,
+    for someone whose ovulation is suppressed. See
+    `pill_math.is_ovulation_suppressed()` and `const.FERTILITY_SUPPRESSED`.
+    """
 
     _attr_device_class = "enum"
-    _attr_options = ["fertile", "low", "safer"]
+    _attr_options = FERTILITY_LEVELS
 
     def __init__(self, entry: ConfigEntry, data: PerioderData) -> None:
         super().__init__(entry, data, "fertility")
@@ -200,7 +222,36 @@ class FertilitySensor(_PerioderSensorBase):
         if last_start is None:
             return None
         day = cm.cycle_day(last_start, local_today())
-        return cm.fertility(day, effective_cycle_length(self._entry, self._data))
+        return cm.fertility(
+            day,
+            effective_cycle_length(self._entry, self._data),
+            ovulation_suppressed=ovulation_suppressed(self._entry, self._data),
+        )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Say *why* the estimate is or is not being published.
+
+        `calendar_estimate` keeps the raw calendar value visible even while
+        suppressed - it is what the sensor used to report, and hiding it
+        entirely would make the change hard to reason about on a dashboard.
+        It is explicitly not a prediction while `suppressed` is the state.
+        """
+        last_start = self._last_start
+        if last_start is None:
+            return {}
+        suppressed = ovulation_suppressed(self._entry, self._data)
+        day = cm.cycle_day(last_start, local_today())
+        return {
+            "suppressed_by_contraception": suppressed,
+            "reason": (
+                "Hormonální antikoncepce je aktivní a v posledním balení nechybí "
+                "žádná potvrzená dávka - kalendářní odhad plodnosti se neuplatňuje."
+                if suppressed
+                else "Kalendářní odhad podle délky cyklu. Není to lékařská metoda."
+            ),
+            "calendar_estimate": cm.fertility(day, effective_cycle_length(self._entry, self._data)),
+        }
 
 
 class NextPeriodSensor(_PerioderSensorBase):
