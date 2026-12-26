@@ -38,9 +38,9 @@ Seven `calendar` entities per cycle owner:
   in this project's admin-controlled model that's still an Options
   Flow/`update_settings` choice, like every other setting (section 2.5).
 
-Deliberately does NOT invent an event for every future/unlogged pill day -
-only pack-pause windows (predictable) and pill_log entries that actually
-exist in storage are shown, to avoid a wall of one-event-per-day noise.
+Deliberately does NOT invent an event for a future pill day, to avoid a wall
+of one-event-per-day noise. A *past* pill day without a record is shown as
+"Nepotvrzeno" (v0.12.0) - before, it looked exactly like a pause day.
 """
 from __future__ import annotations
 
@@ -75,114 +75,145 @@ from .time_util import local_today
 # -- pure event generation, no I/O - shared by both calendar entities --------
 
 
-def _period_and_fertile_blocks(
-    last_start: date,
-    cycle_length: int,
-    period_duration: int,
-    pms_window_days: int,
-    start_date: date,
-    end_date: date,
-    *,
-    real_period_end: date | None = None,
-    emit_fertile: bool = True,
+# Marks a block nobody confirmed. The card draws anything carrying it hatched
+# (`ESTIMATE` in frontend/perioder-calendar-card.js) - keep the two in step.
+ESTIMATE = " (odhad)"
+
+
+def _cycle_blocks(
+    entry: ConfigEntry, data: PerioderData, start_date: date, end_date: date
 ) -> list[tuple[str, CalendarEvent]]:
-    """Predicted PMS + period + fertile-window blocks covering [start_date, end_date].
+    """PMS + period + fertile-window blocks covering [start_date, end_date).
 
     Returns (kind, event) pairs, kind in {"pms", "period", "fertile"}, so
     callers can filter and/or relabel per calendar (detailed vs. shared).
 
-    The PMS block for a given cycle sits *before* that cycle's period block -
-    it's `cm.pms_window(cycle_start, pms_window_days)`, the same window
-    `binary_sensor.*_pms_active` already uses - not the period block itself.
-    Previously this function only emitted "period"/"fertile", so neither
-    calendar entity ever showed PMS at all, which is why the shared
-    calendar's generic "Citlivé období" block only ever lined up with the
-    period dates. `pms_window_days` <= 0 disables the block entirely (same
-    convention as `cm.is_pms_active`).
+    v0.12.0: a period that was really logged (`PerioderData.period_history`)
+    is told apart from a projected one, which carries `ESTIMATE` in its
+    summary. A logged period with a logged end uses that real span; without
+    one, its length is still the usual duration. The fertile window and PMS
+    are never observed, so they are always estimates.
 
-    `real_period_end` (v0.9.0) is the confirmed, logged last day of bleeding
-    for the *current* period (the one starting exactly at `last_start`) -
-    when set, that one block uses the real start-to-end span instead of the
-    `period_duration` estimate; every other (past/future, still-predicted)
-    period block is unaffected.
+    The PMS block sits *before* the cycle's own period - the same window
+    `binary_sensor.*_pms_active` uses. `pms_window_days` <= 0 disables it.
 
-    `emit_fertile=False` (v0.11.0, M11) drops the "Plodné dny" blocks
-    entirely. Callers pass it while `pill_math.is_ovulation_suppressed()`
-    holds: with contraception active, `effective_cycle_length()` derives the
-    cycle length from the pack rhythm, so those bars were days 10-17 of the
-    *pack schedule* painted across the calendar as a fertile window for
-    someone whose ovulation is suppressed. Suppression is a statement about
-    now, so this drops the blocks for every cycle shown - past bars would be
-    just as wrong, and they reappear in full the moment contraception stops.
+    The fertile blocks are dropped entirely while ovulation is suppressed
+    (v0.11.0, M11): with contraception active the cycle length comes from the
+    pack rhythm, so they would be days 10-17 of the *pack schedule* painted
+    across the calendar as a fertile window. Suppression is a statement about
+    now, so this drops them for every cycle shown.
     """
-    blocks: list[tuple[str, CalendarEvent]] = []
+    last_start = data.last_period_start
+    if last_start is None:
+        return []
+    cycle_length = effective_cycle_length(entry, data)
+    period_duration = effective_period_duration(entry, data)
+    pms_window_days = get_settings(entry)["pms_window_days"]
+    emit_fertile = not ovulation_suppressed(entry, data)
     fertile_start_day, fertile_end_day = cm.fertile_window(cycle_length)
+    history = data.period_history
+    # An assumed start (nobody answered) can still have a logged end.
+    ends = {last_start: data.last_period_end, **history}
 
-    lower = start_date - timedelta(days=cycle_length)
-    first_cycle_start = last_start + timedelta(
-        days=((lower - last_start).days // cycle_length) * cycle_length
-    )
+    blocks: list[tuple[str, CalendarEvent]] = []
 
-    cycle_start = first_cycle_start
-    while cycle_start <= end_date:
+    def add(kind: str, first: date, last: date, summary: str) -> None:
+        end = last + timedelta(days=1)
+        if end > start_date and first < end_date:
+            blocks.append((kind, CalendarEvent(start=first, end=end, summary=summary)))
+
+    # Reach past both edges: a cycle starting before the range still has its
+    # fertile window in it, and one starting after it still has its PMS there.
+    for cycle_start, recorded in cm.cycle_starts(
+        history,
+        last_start,
+        cycle_length,
+        start_date - timedelta(days=cycle_length),
+        end_date + timedelta(days=max(pms_window_days, 0)),
+    ):
         if pms_window_days > 0:
-            pms_start, pms_end_inclusive = cm.pms_window(cycle_start, pms_window_days)
-            pms_end = pms_end_inclusive + timedelta(days=1)
-            if pms_end > start_date and pms_start < end_date:
-                blocks.append(("pms", CalendarEvent(start=pms_start, end=pms_end, summary="PMS")))
+            add("pms", *cm.pms_window(cycle_start, pms_window_days), "PMS" + ESTIMATE)
 
-        if cycle_start == last_start and real_period_end is not None and real_period_end >= cycle_start:
-            period_end = real_period_end + timedelta(days=1)
-            period_summary = "Perioda (potvrzený konec)"
+        real_end = ends.get(cycle_start)
+        if real_end is not None and real_end >= cycle_start:
+            add("period", cycle_start, real_end, "Perioda (potvrzený konec)")
         else:
-            period_end = cycle_start + timedelta(days=period_duration)
-            period_summary = "Perioda"
-        if period_end > start_date and cycle_start < end_date:
-            blocks.append(("period", CalendarEvent(start=cycle_start, end=period_end, summary=period_summary)))
+            add(
+                "period",
+                cycle_start,
+                cycle_start + timedelta(days=period_duration - 1),
+                "Perioda" if recorded else "Perioda" + ESTIMATE,
+            )
 
         if emit_fertile:
-            fertile_start = cycle_start + timedelta(days=fertile_start_day - 1)
-            fertile_end = cycle_start + timedelta(days=fertile_end_day)
-            if fertile_end > start_date and fertile_start < end_date:
-                blocks.append(
-                    ("fertile", CalendarEvent(start=fertile_start, end=fertile_end, summary="Plodné dny"))
-                )
-
-        cycle_start += timedelta(days=cycle_length)
+            add(
+                "fertile",
+                cycle_start + timedelta(days=fertile_start_day - 1),
+                cycle_start + timedelta(days=fertile_end_day - 1),
+                "Plodné dny" + ESTIMATE,
+            )
 
     return blocks
 
 
 def _pause_blocks(
-    pack_start: date,
-    pack_size: int,
-    pause_days: int,
-    start_date: date,
-    end_date: date,
+    entry: ConfigEntry, data: PerioderData, start_date: date, end_date: date
 ) -> list[tuple[str, CalendarEvent]]:
-    """Predicted pack-pause (placebo) blocks covering [start_date, end_date]."""
-    if pause_days <= 0:
+    """Pack-pause (placebo) blocks covering [start_date, end_date).
+
+    A coming pause is a plan, not a guess, so only pauses before the first
+    logged pack are marked as an estimate.
+    """
+    if not data.contraception["active"]:
         return []
-
+    settings = get_settings(entry)
     blocks: list[tuple[str, CalendarEvent]] = []
-    total = pm.pack_cycle_length(pack_size, pause_days)
-    lower = start_date - timedelta(days=total)
-    first_cycle_start = pack_start + timedelta(days=((lower - pack_start).days // total) * total)
-
-    cycle_start = first_cycle_start
-    while cycle_start <= end_date:
-        pause_start = cycle_start + timedelta(days=pack_size)
-        pause_end = cycle_start + timedelta(days=total)
-        if pause_end > start_date and pause_start < end_date:
-            blocks.append(
-                (
-                    "pause",
-                    CalendarEvent(start=pause_start, end=pause_end, summary="Pauza balení (bez tablet)"),
-                )
-            )
-        cycle_start += timedelta(days=total)
-
+    for first, cycle_end, known in pm.pack_cycles(
+        _pack_starts(data), settings["pack_size"], settings["pause_days"], start_date, end_date
+    ):
+        pause_start = first + timedelta(days=settings["pack_size"])
+        if pause_start < cycle_end and cycle_end > start_date and pause_start < end_date:
+            summary = "Pauza balení (bez tablet)" if known else "Pauza balení" + ESTIMATE
+            blocks.append(("pause", CalendarEvent(start=pause_start, end=cycle_end, summary=summary)))
     return blocks
+
+
+def _pack_starts(data: PerioderData) -> list[date]:
+    return [date.fromisoformat(day) for day in data.contraception["pack_starts"]]
+
+
+def _pill_events(
+    entry: ConfigEntry, data: PerioderData, start_date: date, end_date: date
+) -> list[CalendarEvent]:
+    """Logged pill entries, plus past pill days without any (v0.12.0)."""
+    settings = get_settings(entry)
+    contraception = data.contraception
+    events = _pill_log_events(
+        contraception["pill_log"], time.fromisoformat(settings["reminder_time"]), start_date, end_date
+    )
+    if not contraception["active"]:
+        return events
+    awaiting_since = contraception["awaiting_restart_since"]
+    events.extend(
+        CalendarEvent(
+            start=day,
+            end=day + timedelta(days=1),
+            summary="💊 Nepotvrzeno",
+            description="Chybí záznam. Neznamená to, že tabletka nebyla vzata.",
+        )
+        for day in pm.unconfirmed_pill_days(
+            pack_starts=_pack_starts(data),
+            pack_size=settings["pack_size"],
+            pause_days=settings["pause_days"],
+            pill_log=contraception["pill_log"],
+            start=start_date,
+            end=end_date,
+            today=local_today(),
+            skip_pack_for=contraception["skip_pack_for"],
+            awaiting_restart_since=date.fromisoformat(awaiting_since) if awaiting_since else None,
+        )
+    )
+    return events
 
 
 def _pill_log_events(
@@ -283,38 +314,10 @@ class PerioderCalendar(CalendarEntity):
         return self._events_between(start_date.date(), end_date.date())
 
     def _events_between(self, start_date: date, end_date: date) -> list[CalendarEvent]:
-        events: list[CalendarEvent] = []
-        settings = get_settings(self._entry)
-        contraception = self._data.contraception
-
-        last_start = self._data.last_period_start
-        if last_start is not None:
-            events.extend(
-                event
-                for _kind, event in _period_and_fertile_blocks(
-                    last_start,
-                    effective_cycle_length(self._entry, self._data),
-                    effective_period_duration(self._entry, self._data),
-                    settings["pms_window_days"],
-                    start_date,
-                    end_date,
-                    real_period_end=self._data.last_period_end,
-                    emit_fertile=not ovulation_suppressed(self._entry, self._data),
-                )
-            )
-
-        if contraception["active"] and contraception["pack_start_date"]:
-            pack_start = date.fromisoformat(contraception["pack_start_date"])
-            events.extend(
-                event
-                for _kind, event in _pause_blocks(
-                    pack_start, settings["pack_size"], settings["pause_days"], start_date, end_date
-                )
-            )
-
-        reminder_time = time.fromisoformat(settings["reminder_time"])
-        events.extend(_pill_log_events(contraception["pill_log"], reminder_time, start_date, end_date))
-
+        blocks = _cycle_blocks(self._entry, self._data, start_date, end_date)
+        blocks += _pause_blocks(self._entry, self._data, start_date, end_date)
+        events = [event for _kind, event in blocks]
+        events += _pill_events(self._entry, self._data, start_date, end_date)
         return _sort_events(events)
 
 
@@ -360,40 +363,9 @@ class PerioderSharedCalendar(CalendarEntity):
         return self._events_between(start_date.date(), end_date.date())
 
     def _events_between(self, start_date: date, end_date: date) -> list[CalendarEvent]:
-        settings = get_settings(self._entry)
-        enabled = set(settings["shared_calendar_categories"])
-        blocks: list[tuple[str, CalendarEvent]] = []
-
-        last_start = self._data.last_period_start
-        if last_start is not None and (
-            SHARED_CALENDAR_PMS in enabled
-            or SHARED_CALENDAR_PERIOD in enabled
-            or SHARED_CALENDAR_FERTILE in enabled
-        ):
-            blocks.extend(
-                _period_and_fertile_blocks(
-                    last_start,
-                    effective_cycle_length(self._entry, self._data),
-                    effective_period_duration(self._entry, self._data),
-                    settings["pms_window_days"],
-                    start_date,
-                    end_date,
-                    real_period_end=self._data.last_period_end,
-                    emit_fertile=not ovulation_suppressed(self._entry, self._data),
-                )
-            )
-
-        contraception = self._data.contraception
-        if (
-            SHARED_CALENDAR_PAUSE in enabled
-            and contraception["active"]
-            and contraception["pack_start_date"]
-        ):
-            pack_start = date.fromisoformat(contraception["pack_start_date"])
-            blocks.extend(
-                _pause_blocks(pack_start, settings["pack_size"], settings["pause_days"], start_date, end_date)
-            )
-
+        enabled = set(get_settings(self._entry)["shared_calendar_categories"])
+        blocks = _cycle_blocks(self._entry, self._data, start_date, end_date)
+        blocks += _pause_blocks(self._entry, self._data, start_date, end_date)
         kind_to_category = {
             "pms": SHARED_CALENDAR_PMS,
             "period": SHARED_CALENDAR_PERIOD,
@@ -410,7 +382,7 @@ class PerioderSharedCalendar(CalendarEntity):
 
 
 class PerioderPillCalendar(CalendarEntity):
-    """Only the *logged* pill_log entries (taken/missed), no blocks at all.
+    """Only the pill entries (taken/missed/unconfirmed), no blocks at all.
 
     Same events as the pill_log part of `PerioderCalendar`, split onto its
     own entity precisely so it can be viewed (or toggled on) without any
@@ -451,10 +423,7 @@ class PerioderPillCalendar(CalendarEntity):
         return self._events_between(start_date.date(), end_date.date())
 
     def _events_between(self, start_date: date, end_date: date) -> list[CalendarEvent]:
-        settings = get_settings(self._entry)
-        reminder_time = time.fromisoformat(settings["reminder_time"])
-        events = _pill_log_events(self._data.contraception["pill_log"], reminder_time, start_date, end_date)
-        return _sort_events(events)
+        return _sort_events(_pill_events(self._entry, self._data, start_date, end_date))
 
 
 class PerioderCategoryCalendar(CalendarEntity):
@@ -500,36 +469,6 @@ class PerioderCategoryCalendar(CalendarEntity):
         return self._events_between(start_date.date(), end_date.date())
 
     def _events_between(self, start_date: date, end_date: date) -> list[CalendarEvent]:
-        settings = get_settings(self._entry)
-
-        if self._kind == "pause":
-            contraception = self._data.contraception
-            if not (contraception["active"] and contraception["pack_start_date"]):
-                return []
-            pack_start = date.fromisoformat(contraception["pack_start_date"])
-            events = [
-                event
-                for _kind, event in _pause_blocks(
-                    pack_start, settings["pack_size"], settings["pause_days"], start_date, end_date
-                )
-            ]
-            return _sort_events(events)
-
-        last_start = self._data.last_period_start
-        if last_start is None:
-            return []
-        events = [
-            event
-            for kind, event in _period_and_fertile_blocks(
-                last_start,
-                effective_cycle_length(self._entry, self._data),
-                effective_period_duration(self._entry, self._data),
-                settings["pms_window_days"],
-                start_date,
-                end_date,
-                real_period_end=self._data.last_period_end,
-                emit_fertile=not ovulation_suppressed(self._entry, self._data),
-            )
-            if kind == self._kind
-        ]
-        return _sort_events(events)
+        source = _pause_blocks if self._kind == "pause" else _cycle_blocks
+        blocks = source(self._entry, self._data, start_date, end_date)
+        return _sort_events([event for kind, event in blocks if kind == self._kind])

@@ -135,6 +135,28 @@ class JSModuleRegistration:
                 filename,
             )
 
+    async def async_unregister(self) -> None:
+        """Remove our Lovelace resource (v0.12.0) - the last config entry is gone.
+
+        Without this the resource outlives the integration: once Home
+        Assistant restarts, nothing serves `/perioder-frontend/` any more and
+        every dashboard load requests a file that returns 404. The static path
+        itself cannot be unregistered, and needs no cleanup - it only exists
+        until the restart.
+        """
+        if self.lovelace is None or getattr(self.lovelace, "resource_mode", None) != "storage":
+            return
+        resources = self.lovelace.resources
+        # Load first, for the data-loss reason in the module docstring.
+        if hasattr(resources, "async_get_info"):
+            await resources.async_get_info()
+        elif not resources.loaded:
+            return
+        for resource in list(resources.async_items()):
+            if resource["url"].startswith(f"{URL_BASE}/"):
+                _LOGGER.info("Perioder: removing Lovelace resource '%s'", resource["url"])
+                await resources.async_delete_item(resource["id"])
+
     async def _async_register_path(self) -> None:
         try:
             await self.hass.http.async_register_static_paths(

@@ -9,6 +9,7 @@ two numbers, "custom" lets the admin type them directly (see settings.py).
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import date, datetime, time, timedelta
 
 from .const import (
@@ -55,6 +56,80 @@ def current_pack_start(pack_start_date: date, today: date, pack_size: int, pause
     total = pack_cycle_length(pack_size, pause_days)
     delta = (today - pack_start_date).days
     return pack_start_date + timedelta(days=(delta // total) * total)
+
+
+def pack_cycles(
+    pack_starts: Iterable[date], pack_size: int, pause_days: int, start: date, end: date
+) -> list[tuple[date, date, bool]]:
+    """Pack+pause cycles overlapping [start, end) as (first day, end exclusive, is_known).
+
+    v0.12.0. A cycle runs until the next *logged* pack start, so a pause that
+    was a day shorter or longer than planned stays the way it really was after
+    the following pack re-anchors the rhythm. Only a gap of 1.5 cycles or more
+    is split up - that is a pack nobody logged. `is_known` is False before the
+    first logged pack, where the rhythm is only extrapolated backwards.
+    """
+    total = timedelta(days=pack_cycle_length(pack_size, pause_days))
+    starts = sorted(set(pack_starts))
+    if not starts:
+        return []
+    cycles: list[tuple[date, date, bool]] = []
+    first = starts[0]
+    while first > start:
+        cycles.append((first - total, first, False))
+        first -= total
+    for index, anchor in enumerate(starts):
+        following = starts[index + 1] if index + 1 < len(starts) else None
+        while following is None or (following - anchor) >= total * 1.5:
+            if anchor >= end:
+                break
+            cycles.append((anchor, anchor + total, True))
+            anchor += total
+        else:
+            cycles.append((anchor, following, True))
+    return sorted(cycle for cycle in cycles if cycle[1] > start and cycle[0] < end)
+
+
+def unconfirmed_pill_days(
+    *,
+    pack_starts: Iterable[date],
+    pack_size: int,
+    pause_days: int,
+    pill_log: dict[str, dict[str, str | None]],
+    start: date,
+    end: date,
+    today: date,
+    skip_pack_for: str | None = None,
+    awaiting_restart_since: date | None = None,
+) -> list[date]:
+    """Past pill days in [start, end) with nothing logged (v0.12.0).
+
+    A missing record, NOT a missed dose - the caller must not word it as one.
+    Left out, because nobody would have been expected to log anything:
+
+    - today, which is still open until the evening;
+    - days before the first logged pack;
+    - a skipped pack, and a finished pack without a single entry (skipped
+      earlier, or tracking was off);
+    - everything since the "have you started a new pack?" question opened -
+      the modulo rhythm says "pill day" there, but she has not started yet.
+    """
+    days: list[date] = []
+    for first, cycle_end, known in pack_cycles(pack_starts, pack_size, pause_days, start, end):
+        if not known or first.isoformat() == skip_pack_for:
+            continue
+        length = (cycle_end - first).days
+        if cycle_end <= today and not any(
+            (first + timedelta(days=i)).isoformat() in pill_log for i in range(length)
+        ):
+            continue
+        for i in range(min(pack_size, length)):
+            day = first + timedelta(days=i)
+            if awaiting_restart_since is not None and day >= awaiting_restart_since:
+                break
+            if start <= day < min(end, today) and day.isoformat() not in pill_log:
+                days.append(day)
+    return days
 
 
 def is_pill_day(day: int, pack_size: int) -> bool:

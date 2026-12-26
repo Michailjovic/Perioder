@@ -468,13 +468,16 @@ class NotificationDebugSensor(_PerioderSensorBase):
 
     @property
     def native_value(self) -> str:
-        outcome = self._data.debug_trace.get("outcome")
-        return outcome if outcome else "zatím žádná kontrola neproběhla"
+        outcome = self._data.debug_trace.get("outcome") or "zatím žádná kontrola neproběhla"
+        # Home Assistant refuses a state over 255 characters and shows
+        # "unknown" instead; the full text is in the `outcome` attribute.
+        return outcome if len(outcome) <= 255 else outcome[:254] + "…"
 
     @property
     def extra_state_attributes(self) -> dict[str, str]:
         trace = self._data.debug_trace
         return {
+            "outcome": trace.get("outcome", ""),
             "checked_at": trace.get("checked_at", ""),
             "next_check_at": trace.get("next_check_at", ""),
             "next_check_reason": trace.get("next_check_reason", ""),

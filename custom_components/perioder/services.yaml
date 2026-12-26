@@ -517,3 +517,25 @@ undo_pill_taken:
       example: "2026-08-29"
       selector:
         date:
+
+remove_period_record:
+  name: Remove period record
+  description: >-
+    Delete a period start that was logged by mistake. If it was the most
+    recent one, the previous record becomes the last period again. To only
+    correct a date by a few days, log the right start instead.
+  fields:
+    config_entry_id:
+      name: Cycle owner
+      description: Which Perioder cycle owner this applies to.
+      required: true
+      selector:
+        config_entry:
+          integration: perioder
+    date:
+      name: Date
+      description: The logged start date to delete.
+      required: true
+      example: "2026-08-29"
+      selector:
+        date:

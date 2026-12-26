@@ -19,6 +19,7 @@ from typing import Any, TypedDict, cast
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
+from . import cycle_math as cm
 from .const import STORAGE_KEY_PREFIX, STORAGE_VERSION
 from .time_util import local_now
 
@@ -61,6 +62,10 @@ class ContraceptionState(TypedDict):
     # computable (pack_state.py's evaluate()/assess_watchdog() docstrings).
     # Cleared alongside `awaiting_restart` by `async_start_new_pack()`.
     awaiting_restart_since: str | None
+    # v0.12.0 - every logged pack start, oldest first. `pack_start_date` is
+    # overwritten by each new pack, so without this the calendar could only
+    # guess where the previous packs (and their pauses) really were.
+    pack_starts: list[str]
 
 
 class NotificationState(TypedDict):
@@ -137,6 +142,11 @@ class PerioderStorageData(TypedDict):
     # see `async_set_last_period_end()`'s docstring and
     # `settings.effective_period_duration()`.
     period_duration_samples: list[int]
+    # v0.12.0 - every CONFIRMED period, start -> last day (None = not logged).
+    # Lets the calendar tell what was observed from what is only projected;
+    # `last_period_start` alone forgets each period once the next one starts.
+    # Never holds an "assumed" start, same rule as last_confirmed_period_start.
+    period_history: dict[str, str | None]
 
 
 def _default_contraception() -> ContraceptionState:
@@ -148,6 +158,7 @@ def _default_contraception() -> ContraceptionState:
         "awaiting_restart": False,
         "last_logged_for_date": None,
         "awaiting_restart_since": None,
+        "pack_starts": [],
     }
 
 
@@ -192,6 +203,7 @@ def _default_data() -> PerioderStorageData:
         "notifications": _default_notifications(),
         "pills_in_stock": 0,
         "period_duration_samples": [],
+        "period_history": {},
     }
 
 
@@ -237,6 +249,19 @@ class PerioderData:
             return
 
         data = cast(PerioderStorageData, stored)
+        # v0.12.0 - start both histories from the one entry older versions
+        # kept. Before the backfill below, and only while the key is missing:
+        # a record removed later must not come back on the next restart.
+        if "period_history" not in data:
+            last_start = data.get("last_period_start")
+            confirmed = data.get("last_confirmed_period_start")
+            if confirmed is None and data.get("last_period_start_source", "confirmed") == "confirmed":
+                confirmed = last_start
+            end = data.get("last_period_end") if confirmed == last_start else None
+            data["period_history"] = {confirmed: end} if confirmed else {}
+        if "pack_starts" not in data["contraception"]:
+            pack_start = data["contraception"].get("pack_start_date")
+            data["contraception"]["pack_starts"] = [pack_start] if pack_start else []
         defaults = _default_data()
         for key, value in defaults.items():
             data.setdefault(key, value)
@@ -260,6 +285,10 @@ class PerioderData:
             await self.store.async_save(self.data)
             self.version += 1
             self._notify_listeners()
+
+    async def async_remove(self) -> None:
+        """Delete the stored file for good (v0.12.0) - the entry was removed."""
+        await self.store.async_remove()
 
     def add_listener(self, listener: Any) -> Any:
         """Register a callback to run whenever stored data changes. Returns an unsubscribe function."""
@@ -322,6 +351,10 @@ class PerioderData:
             self.data["last_period_start_source"] = source
             if source == "confirmed":
                 self.data["last_confirmed_period_start"] = value.isoformat()
+                history = self.data["period_history"]
+                for corrected in cm.superseded_starts(history, value):
+                    del history[corrected]
+                history[value.isoformat()] = None
                 # v0.10.2 (#14): only a CONFIRMED new cycle clears these.
                 # They used to be wiped unconditionally, so the silent
                 # once-a-cycle "assumed" write - which the user never sees
@@ -364,6 +397,8 @@ class PerioderData:
         if self.data:
             self.data["last_period_end"] = value.isoformat()
             last_start_raw = self.data.get("last_period_start")
+            if last_start_raw in self.data["period_history"]:
+                self.data["period_history"][last_start_raw] = value.isoformat()
             if last_start_raw:
                 last_start = date.fromisoformat(last_start_raw)
                 if last_start <= value:
@@ -372,6 +407,35 @@ class PerioderData:
                     samples.append(duration)
                     del samples[:-6]
             await self.async_save()
+
+    @property
+    def period_history(self) -> dict[date, date | None]:
+        """Confirmed periods, start -> last day or None (v0.12.0)."""
+        raw = self.data["period_history"] if self.data else {}
+        return {
+            date.fromisoformat(start): date.fromisoformat(end) if end else None
+            for start, end in raw.items()
+        }
+
+    async def async_remove_period_record(self, start: date) -> bool:
+        """Delete a period logged by mistake (v0.12.0). False if there is none.
+
+        Removing the most recent one makes the previous record the last
+        period again, so the sensors and the calendar keep telling one story.
+        """
+        if not self.data or start.isoformat() not in self.data["period_history"]:
+            return False
+        history = self.data["period_history"]
+        del history[start.isoformat()]
+        previous = max(history, default=None)
+        if self.data["last_confirmed_period_start"] == start.isoformat():
+            self.data["last_confirmed_period_start"] = previous
+        if self.data["last_period_start"] == start.isoformat():
+            self.data["last_period_start"] = previous
+            self.data["last_period_start_source"] = "confirmed"
+            self.data["last_period_end"] = history[previous] if previous else None
+        await self.async_save()
+        return True
 
     @property
     def pms_override(self) -> bool | None:
@@ -393,6 +457,14 @@ class PerioderData:
             self.data["contraception"]["active"] = active
             await self.async_save()
 
+    def _set_pack_start(self, start_date: date) -> None:
+        contraception = self.data["contraception"]
+        contraception["pack_start_date"] = start_date.isoformat()
+        corrected = cm.superseded_starts(contraception["pack_starts"], start_date)
+        contraception["pack_starts"] = sorted(
+            {*contraception["pack_starts"]} - {*corrected} | {start_date.isoformat()}
+        )
+
     async def async_start_new_pack(self, start_date: date) -> None:
         """Also clears `awaiting_restart`/`awaiting_restart_since` (M8,
         v0.9.39/v0.10.0) - a new pack starting is exactly the event that
@@ -402,7 +474,7 @@ class PerioderData:
         """
         if not self.data:
             return
-        self.data["contraception"]["pack_start_date"] = start_date.isoformat()
+        self._set_pack_start(start_date)
         self.data["contraception"]["active"] = True
         self.data["contraception"]["awaiting_restart"] = False
         self.data["contraception"]["awaiting_restart_since"] = None
@@ -467,7 +539,7 @@ class PerioderData:
         if not contraception["active"]:
             contraception["active"] = True
             if contraception["pack_start_date"] is None:
-                contraception["pack_start_date"] = log_date.isoformat()
+                self._set_pack_start(log_date)
         log_key = log_date.isoformat()
         previous = contraception["pill_log"].get(log_key)
         already_taken = previous is not None and previous["status"] == "taken"

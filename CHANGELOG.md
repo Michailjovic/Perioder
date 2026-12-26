@@ -5,6 +5,120 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/); see `ANALYZA-A-ROADMAP.md`
 section 8 for what the pre-1.0.0 range means for this project specifically.
 
+## [0.12.0] - 2026-12-26
+
+The calendar stops presenting guesses as facts, removing the integration removes
+its data, and releases go out through GitHub Actions. Also a full review of
+`perioder-calendar-card`.
+
+**Upgrading:** the calendars show one logged period and one pack start at first -
+that is all older versions kept. The history fills up from here on.
+
+### Security
+
+- **Removing a cycle owner deletes their stored data.** The file in `.storage`
+  (periods, pill log, symptoms) used to stay on disk and in every backup, although
+  nothing could read it any more: a new entry always gets a new id. Files left by
+  entries removed *before* this version are not touched - look for
+  `.storage/perioder_*` and delete those that belong to no current entry.
+
+### Added
+
+- **Logged periods and pack starts are remembered.** Only the most recent one was
+  kept, so last month's real period turned back into arithmetic as soon as the
+  next one was logged. Logging a start within 14 days of an existing one corrects
+  it instead of adding another.
+- **Estimates look like estimates.** Projected periods, the fertile window, PMS
+  and pauses before the first logged pack carry "(odhad)" in the event summary, and
+  the card draws them hatched. A planned pause is not marked.
+- **Past pill days without a record are shown** as "💊 Nepotvrzeno" in the pill and
+  detailed calendars, with their own badge on the card - before, such a day looked
+  like a pause day. It means a missing record, not a missed dose. Skipped packs,
+  packs without a single entry, today, and days after an unanswered "have you
+  started a new pack?" are left out.
+- `perioder.remove_period_record` deletes a period start logged by mistake.
+- The card explains its signs below the grid, only while they are on screen.
+- **Release workflow** (`.github/workflows/release.yml`, `tools/release.py`):
+  Actions > Release > Run workflow checks the version, runs hassfest, the HACS check,
+  ruff and the tests, then creates the tag and the release with this file's section
+  as its text.
+
+### Changed
+
+- Calendar event summaries: "Plodné dny", "PMS" and projected "Perioda" now end with
+  "(odhad)". **Adjust automations that compare these texts exactly.**
+- A past pause ends where the next pack was really started, not after a fixed number
+  of days.
+
+### Fixed - calendars
+
+- PMS days at the end of the shown range were missing when the period itself started
+  after it.
+
+### Fixed - integration
+
+- `sensor.*_notification_debug` turned "unknown" on the busiest runs, because Home
+  Assistant refuses states over 255 characters. It is shortened now, with the full
+  text in the `outcome` attribute.
+- **Removing the last Perioder entry removes the card's Lovelace resource.** It
+  used to stay behind and return 404 on every dashboard load after a restart.
+
+### Fixed - what the card claims
+
+The card defects below were reproduced on the 0.11.0 file in headless Chromium
+first and re-checked after the fix, except the time zone one, which comes from
+reading the code.
+
+- **A missed pill no longer looks like a taken one.** The day badge only asked
+  whether the pill calendar had *any* entry that day, so "💊 Vynecháno" drew the
+  same icon as "💊 Vzato". A missed dose is now a crossed-out pill in the error
+  color, in the grid and in the day detail.
+- **The calendar updates by itself.** Events were fetched on load and on month
+  change, never again: a pill confirmed from the notification or from the tile
+  above the card did not appear until a page reload. The card now re-fetches
+  when a listed calendar changes state, every 5 minutes, and when the page
+  becomes visible again. A correction that leaves the calendar's current event
+  alone (backfilling a past day) changes no state, so it can take those 5 minutes.
+- **A failed fetch no longer looks like an empty month.** Errors were swallowed
+  into "no events". The card now names the calendars it could not load, offers a
+  retry and keeps the last known data; an entity that does not exist is reported
+  as such.
+- **"Today" moves at midnight** on a dashboard that stays open, and the card
+  follows into the next month if it was showing the current one.
+- **Timed events are drawn.** An appointment from a non-Perioder calendar was
+  reduced to a range covering zero days.
+- One spare day is fetched on each side of the grid, so a browser in a different
+  time zone than Home Assistant no longer loses events on the last visible day.
+
+### Fixed - colors and configuration
+
+- Default colors follow the category (period red, fertile blue, PMS orange,
+  pause purple), as CALENDAR-CARD-ADR.md specifies. They followed list position,
+  so the pause turned orange without PMS on the card, and the editor
+  "recommended" a color based on alphabetical order. Explicit `color:` values are
+  unaffected.
+- The day detail uses the same color as the bar when no `color:` is set.
+- `color:` accepts short hex, CSS names and Home Assistant color names; anything
+  but `#rrggbb` used to lose its background.
+- `entities:` accepts plain entity ID strings.
+- The card picker starts from one owner's period, fertile, pause and pill
+  calendars instead of the first four calendars in the system.
+
+### Fixed - editor and interaction
+
+- **The editor no longer rebuilds itself on every `hass` push** - the v0.9.36
+  bug, fixed only in the card back then. It wiped half-typed text and closed the
+  color picker.
+- Quotes in the card title no longer break the editor's title field.
+- Marking a calendar as "tabletka" removes it from the bars, and only one can be
+  marked. Unchecking the last calendar shows a hint instead of an error.
+- Grid lines, the selection frame and the hover background no longer paint over
+  the bars and their labels.
+- The day detail uses the correct Czech case ("14. prosince", not "14. prosinec").
+- The month label changes immediately on click, not after the data arrives.
+- Legend chips and month arrows keep keyboard focus.
+- Loading the module twice no longer throws.
+
 ## [0.11.0] - 2026-09-03
 
 First milestone from `EXTENSIONS-ANALYSIS.md` (M11 - "integrity and privacy

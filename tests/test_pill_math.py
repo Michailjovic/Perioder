@@ -326,3 +326,79 @@ def test_malformed_log_key_does_not_crash() -> None:
 
 def test_continuous_regimen_is_suppressed() -> None:
     assert _suppressed(pack_size=28, pause_days=0) is True
+
+
+# -- pack_cycles / unconfirmed_pill_days (v0.12.0) ---------------------------
+
+PACK = date(2026, 11, 2)
+
+
+def test_pack_cycles_end_where_the_next_logged_pack_starts():
+    # The second pack was started two days late: a 9-day pause, not 7 + 2 pill days.
+    later = PACK + timedelta(days=30)
+    cycles = pm.pack_cycles([PACK, later], 21, 7, PACK, later + timedelta(days=28))
+    assert cycles == [(PACK, later, True), (later, later + timedelta(days=28), True)]
+
+
+def test_pack_cycles_split_a_gap_nobody_logged_and_mark_the_past_as_unknown():
+    cycles = pm.pack_cycles(
+        [PACK, PACK + timedelta(days=56)], 21, 7, PACK - timedelta(days=1), PACK + timedelta(days=56)
+    )
+    assert cycles == [
+        (PACK - timedelta(days=28), PACK, False),
+        (PACK, PACK + timedelta(days=28), True),
+        (PACK + timedelta(days=28), PACK + timedelta(days=56), True),
+    ]
+
+
+def test_pack_cycles_without_a_pack():
+    assert pm.pack_cycles([], 21, 7, PACK, PACK + timedelta(days=60)) == []
+
+
+def _unconfirmed(today, logged=(), starts=(PACK,), **kwargs):
+    return pm.unconfirmed_pill_days(
+        pack_starts=starts,
+        pack_size=21,
+        pause_days=7,
+        pill_log={
+            (PACK + timedelta(days=i)).isoformat(): {"status": "taken", "logged_at": None} for i in logged
+        },
+        start=PACK - timedelta(days=60),
+        end=PACK + timedelta(days=90),
+        today=today,
+        **kwargs,
+    )
+
+
+def test_unconfirmed_lists_only_past_pill_days_without_a_record():
+    logged = [i for i in range(21) if i not in (3, 10)]
+    assert _unconfirmed(PACK + timedelta(days=26), logged) == [
+        PACK + timedelta(days=3),
+        PACK + timedelta(days=10),
+    ]
+
+
+def test_unconfirmed_leaves_today_open():
+    assert _unconfirmed(PACK + timedelta(days=2), [0]) == [PACK + timedelta(days=1)]
+
+
+def test_unconfirmed_ignores_a_finished_pack_without_any_record():
+    assert _unconfirmed(PACK + timedelta(days=28)) == []
+
+
+def test_unconfirmed_ignores_a_skipped_pack():
+    assert _unconfirmed(PACK + timedelta(days=5), [0], skip_pack_for=PACK.isoformat()) == []
+
+
+def test_unconfirmed_ignores_days_after_an_unanswered_restart_question():
+    # Modulo says day 1-3 of a new pack; she has not started it yet.
+    today = PACK + timedelta(days=31)
+    asked = PACK + timedelta(days=27)
+    assert _unconfirmed(today, range(21), awaiting_restart_since=asked) == []
+    assert len(_unconfirmed(today, range(21))) == 3
+
+
+def test_unconfirmed_keeps_the_previous_pack_after_a_new_one_starts():
+    second = PACK + timedelta(days=28)
+    logged = [i for i in range(21) if i != 4]
+    assert _unconfirmed(second, logged, starts=(PACK, second)) == [PACK + timedelta(days=4)]

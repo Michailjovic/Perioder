@@ -130,11 +130,13 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
                 data.data.get("last_confirmed_period_start") if data.data else None
             ),
             "last_period_end": data.data.get("last_period_end") if data.data else None,
+            "period_history": data.data.get("period_history") if data.data else None,
             "pms_override": data.data.get("pms_override") if data.data else None,
         },
         "contraception": {
             "active": contraception.get("active"),
             "pack_start_date": contraception.get("pack_start_date"),
+            "pack_starts": contraception.get("pack_starts"),
             "skip_pack_for": contraception.get("skip_pack_for"),
             "awaiting_restart": contraception.get("awaiting_restart"),
             "awaiting_restart_since": contraception.get("awaiting_restart_since"),

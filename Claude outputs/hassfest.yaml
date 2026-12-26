@@ -1,0 +1,20 @@
+name: Validate with hassfest
+
+# No `schedule:` on purpose. GitHub disables scheduled workflows in a public
+# repository after 60 days without activity and e-mails about it beforehand -
+# the only thing here that ever needed "keeping alive". Push and pull request
+# runs have no such limit; use "Run workflow" to check against a newer Home
+# Assistant without changing anything.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Run hassfest
+        uses: home-assistant/actions/hassfest@master

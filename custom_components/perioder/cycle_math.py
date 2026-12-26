@@ -9,6 +9,7 @@ simplified slightly to avoid unassigned "gap" days between phases.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import date, timedelta
 
 from .const import (
@@ -87,6 +88,50 @@ def phase(day: int, cycle_length: int, period_duration: int) -> str:
     if start <= day <= end:
         return PHASE_OVULATION
     return PHASE_LUTEAL
+
+
+# Two logged starts closer than this are the same event with a corrected date,
+# not two events. Applies to periods and packs alike.
+SAME_START_DAYS = 14
+
+
+def superseded_starts(logged: Iterable[str], value: date) -> list[str]:
+    """Logged ISO start dates that `value` corrects rather than adds to."""
+    return [day for day in logged if abs((date.fromisoformat(day) - value).days) < SAME_START_DAYS]
+
+
+def cycle_starts(
+    recorded: Iterable[date], last_start: date, cycle_length: int, start: date, end: date
+) -> list[tuple[date, bool]]:
+    """Every cycle start in [start, end] as (date, is_recorded), oldest first (v0.12.0).
+
+    Recorded starts are used as they are. The rest is projected in
+    `cycle_length` steps: forward from the newest known start, and backward
+    from each known one - down to the previous one, so a cycle nobody logged
+    still shows up as an estimate, while a merely irregular one does not get a
+    phantom period squeezed in next to the real one.
+
+    `last_start` need not be recorded: an unanswered "did it start?" question
+    closes itself with an assumed date (see storage.py).
+    """
+    known = set(recorded)
+    anchors = sorted(known | {last_start})
+    found: list[tuple[date, bool]] = []
+    previous: date | None = None
+    for anchor in anchors:
+        found.append((anchor, anchor in known))
+        projected = anchor - timedelta(days=cycle_length)
+        while projected >= start and (
+            previous is None or (projected - previous).days * 2 >= cycle_length
+        ):
+            found.append((projected, False))
+            projected -= timedelta(days=cycle_length)
+        previous = anchor
+    projected = anchors[-1] + timedelta(days=cycle_length)
+    while projected <= end:
+        found.append((projected, False))
+        projected += timedelta(days=cycle_length)
+    return sorted(item for item in found if start <= item[0] <= end)
 
 
 def next_period_date(last_period_start: date, cycle_length: int, today: date) -> date:

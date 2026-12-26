@@ -146,3 +146,45 @@ def test_fertility_default_is_unchanged_by_the_new_keyword() -> None:
     """Every pre-v0.11.0 call site must keep its exact old meaning."""
     for day in range(1, 29):
         assert cm.fertility(day, 28) == cm.fertility(day, 28, ovulation_suppressed=False)
+
+
+# -- cycle_starts / superseded_starts (v0.12.0) ------------------------------
+
+
+def _starts(recorded, last, start=date(2026, 8, 1), end=date(2026, 12, 31)):
+    return cm.cycle_starts(recorded, last, 28, start, end)
+
+
+def test_cycle_starts_projects_both_ways_from_a_single_record():
+    result = _starts([date(2026, 10, 1)], date(2026, 10, 1))
+    assert result == [
+        (date(2026, 8, 6), False),
+        (date(2026, 9, 3), False),
+        (date(2026, 10, 1), True),
+        (date(2026, 10, 29), False),
+        (date(2026, 11, 26), False),
+        (date(2026, 12, 24), False),
+    ]
+
+
+def test_cycle_starts_keeps_irregular_records_without_phantoms_between_them():
+    recorded = [date(2026, 8, 10), date(2026, 9, 14), date(2026, 10, 8)]
+    between = [s for s in _starts(recorded, recorded[-1]) if s[0] <= recorded[-1]]
+    assert between == [(day, True) for day in recorded]
+
+
+def test_cycle_starts_fills_a_cycle_nobody_logged():
+    recorded = [date(2026, 9, 1), date(2026, 10, 27)]
+    assert (date(2026, 9, 29), False) in _starts(recorded, recorded[-1])
+
+
+def test_cycle_starts_does_not_call_an_assumed_start_recorded():
+    result = _starts([date(2026, 10, 1)], date(2026, 10, 29))
+    assert (date(2026, 10, 1), True) in result
+    assert (date(2026, 10, 29), False) in result
+
+
+def test_superseded_starts_treats_a_near_date_as_a_correction():
+    logged = ["2026-10-01", "2026-10-29"]
+    assert cm.superseded_starts(logged, date(2026, 10, 27)) == ["2026-10-29"]
+    assert cm.superseded_starts(logged, date(2026, 11, 26)) == []

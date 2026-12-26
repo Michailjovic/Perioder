@@ -47,6 +47,11 @@ give a login to.**
 3. Install **Perioder** and restart Home Assistant.
 4. Settings > Devices & Services > Add Integration > **Perioder**.
 
+**Removing it:** deleting a cycle owner under Settings > Devices & Services also
+deletes their stored history (v0.12.0). This cannot be undone - use
+`perioder.export_pill_log` and `perioder.export_symptom_log` first if you want to
+keep it. Remove the entry *before* uninstalling in HACS, otherwise the data stays.
+
 ## First use / testing (v0.9.14)
 
 1. During setup, name it exactly **Test** (this becomes the device name and
@@ -109,7 +114,10 @@ give a login to.**
    "Kalendář cyklu (přehled)" adds PMS as a fourth entity; its detailed
    calendar (`cycle_calendar`) additionally shows every logged pill
    confirmation as its own event - open one to see how many minutes
-   early/late it was confirmed vs. the daily reminder time.
+   early/late it was confirmed vs. the daily reminder time. Anything nobody
+   confirmed is marked "(odhad)" and hatched on the card (v0.12.0), and a past
+   pill day without a record shows as "Nepotvrzeno" - a missing record, not a
+   missed dose.
 7. To test the reminder/escalation: use `perioder.update_settings` to set
    `reminder_time` a couple of minutes from now (and optionally lower
    `escalation_grace_minutes`) - a check runs every 15 minutes, so give it
@@ -249,7 +257,8 @@ memory) and `ANALYZA-A-ROADMAP.md`'s M10 for the full writeup. New surface:
   confirmed period start disagree, and a **watchdog** for total silence
   (including a pause that has run implausibly long).
 - **Admin repair services:** `perioder.set_pill_log_range`,
-  `perioder.export_pill_log`, `perioder.undo_pill_taken` - for straightening
+  `perioder.export_pill_log`, `perioder.undo_pill_taken`,
+  `perioder.remove_period_record` - for straightening
   out historical data, not day-to-day use.
 - `period_duration` is now learned from volunteered period start/end pairs
   once enough samples exist, instead of staying fixed at the configured
@@ -272,8 +281,8 @@ dependency by design, specifically so they can be unit tested without
 installing Home Assistant itself:
 
 ```bash
-pip install pytest
-pytest tests/ -v
+pip install -r requirements_test.txt
+pytest
 ```
 
 `tests/conftest.py` loads just those two modules (plus `const.py`) directly

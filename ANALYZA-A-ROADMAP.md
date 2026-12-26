@@ -337,11 +337,10 @@ cycle length, then reading `symptom_log` back for an empirical PMS-window
   Within both the alpha (0.x) and later phases, the same rule applies for PATCH: a fix with no functional change bumps only the last number (v0.1.1, v1.2.1...).
 
 - **Release process for each version** — goal: from pushing to GitHub, it should be installable directly via HACS with no further intervention:
-  1. `version` in `manifest.json` set exactly to the version going into the tag/release.
-  2. `hacs.json` and GitHub Actions (`hassfest`, HACS validation — same as cyclist) must pass without errors before the release.
-  3. For the given version, a `CHANGELOG.md` entry is prepared in English, in Keep a Changelog format (`Added` / `Changed` / `Fixed` / `Removed`).
-  4. You commit, create a git tag and a GitHub Release with the same number, and paste the prepared changelog into the release notes.
-  5. In HA: add/update via HACS, restart — no manual intervention in the code after installation.
+  1. Set `version` in `manifest.json` and add the matching `## [x.y.z] - YYYY-MM-DD` section to `CHANGELOG.md`, in English, in Keep a Changelog format (`Added` / `Changed` / `Fixed` / `Removed`). `python3 tools/release.py check` says whether it is ready.
+  2. Commit and push to `main`.
+  3. On GitHub: Actions > **Release** > Run workflow (since v0.12.0). It runs `hassfest`, HACS validation, ruff and the tests, and only if all pass creates the `vX.Y.Z` tag and the GitHub Release with that changelog section as its text. A version like `0.13.0b1` becomes a pre-release.
+  4. In HA: add/update via HACS, restart — no manual intervention in the code after installation.
 
 ---
 

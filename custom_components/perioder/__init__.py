@@ -192,6 +192,7 @@ SERVICE_SET_PILLS_IN_STOCK = "set_pills_in_stock"
 SERVICE_SET_PILL_LOG_RANGE = "set_pill_log_range"
 SERVICE_EXPORT_PILL_LOG = "export_pill_log"
 SERVICE_UNDO_PILL_TAKEN = "undo_pill_taken"
+SERVICE_REMOVE_PERIOD_RECORD = "remove_period_record"
 
 _PMS_OVERRIDE_VALUES = {"auto": None, "active": True, "inactive": False}
 _ALL_SERVICES = (
@@ -209,6 +210,7 @@ _ALL_SERVICES = (
     SERVICE_SET_PILL_LOG_RANGE,
     SERVICE_EXPORT_PILL_LOG,
     SERVICE_UNDO_PILL_TAKEN,
+    SERVICE_REMOVE_PERIOD_RECORD,
 )
 
 _ENTRY_TARGET_SCHEMA = {
@@ -252,6 +254,9 @@ _HEARTBEAT = timedelta(hours=6)
 # on the first config entry's setup, removed once the last one unloads, same
 # lifecycle as _ALL_SERVICES below.
 _ACTION_LISTENER_KEY = f"{DOMAIN}_action_listener"
+
+# Set once the last entry's removal took the card's Lovelace resource with it.
+_FRONTEND_REMOVED_KEY = f"{DOMAIN}_frontend_removed"
 
 
 def _rows_to_csv(rows: list[dict[str, Any]], fieldnames: list[str]) -> str:
@@ -320,6 +325,11 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Perioder from a config entry."""
     hass.data.setdefault(DOMAIN, {})
+
+    if hass.data.pop(_FRONTEND_REMOVED_KEY, False):
+        # Removed and added again without a restart: `async_setup()` does not
+        # run a second time, so put the card's resource back here.
+        await JSModuleRegistration(hass).async_register()
 
     data = PerioderData(hass, entry.entry_id)
     await data.async_load()
@@ -1884,6 +1894,21 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return unload_ok
 
 
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Delete what the integration leaves behind (v0.12.0).
+
+    The Store file first: it is a health record, it is keyed by `entry_id`, and
+    a new entry never gets the same id - so once the entry is gone nothing can
+    read it any more, it would only sit in `.storage` (and every backup)
+    unnoticed. Then, with the last cycle owner, the card's Lovelace resource.
+    """
+    await PerioderData(hass, entry.entry_id).async_remove()
+    if any(other.entry_id != entry.entry_id for other in hass.config_entries.async_entries(DOMAIN)):
+        return
+    await JSModuleRegistration(hass).async_unregister()
+    hass.data[_FRONTEND_REMOVED_KEY] = True
+
+
 def _async_register_services(hass: HomeAssistant) -> None:
     if hass.services.has_service(DOMAIN, SERVICE_LOG_PERIOD_START):
         return
@@ -2244,6 +2269,20 @@ def _async_register_services(hass: HomeAssistant) -> None:
         handle_export_pill_log,
         schema=vol.Schema(_ENTRY_TARGET_SCHEMA),
         supports_response=SupportsResponse.ONLY,
+    )
+
+    async def handle_remove_period_record(call: ServiceCall) -> None:
+        data = _get_entry_data(hass, call.data["config_entry_id"])
+        if not await data.async_remove_period_record(call.data["date"]):
+            raise ValueError(f"No period start is logged for {call.data['date']}")
+        if data.async_request_reschedule is not None:
+            await data.async_request_reschedule()
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_REMOVE_PERIOD_RECORD,
+        handle_remove_period_record,
+        schema=vol.Schema({**_ENTRY_TARGET_SCHEMA, vol.Required("date"): cv.date}),
     )
 
     async def handle_undo_pill_taken(call: ServiceCall) -> None:
